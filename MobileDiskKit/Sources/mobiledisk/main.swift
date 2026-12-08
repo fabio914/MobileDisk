@@ -171,6 +171,7 @@ case "mount":
 case "check":
     let megabytes = option("--mb").flatMap(Int.init) ?? 256
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+    let viaPort = option("--via").flatMap(UInt16.init)
     let wanted = option("--device")
     let devices: [USBMux.Device]
     do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
@@ -178,7 +179,23 @@ case "check":
         fail("no device connected over USB")
     }
     do {
-        let client = NFSClient(socket: try USBMux.connect(deviceID: device.id, port: port))
+        let socket: Int32
+        if let tcpPort = viaPort {
+            // Through a local TCP port (such as a running mount's USB forwarder).
+            socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            address.sin_port = tcpPort.bigEndian
+            let result = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard result == 0 else { fail("can't connect to 127.0.0.1:\(tcpPort)") }
+        } else {
+            socket = try USBMux.connect(deviceID: device.id, port: port)
+        }
+        let client = NFSClient(socket: socket)
         let root = try client.mount("/")
         log("MOUNT / OK")
         let folderName = ".mobiledisk-check-\(getpid())"
@@ -205,6 +222,22 @@ case "check":
         log(String(format: "READ  %d MB in %.2f s: %.1f MB/s", megabytes, seconds, Double(megabytes) * 1.048576 / seconds))
         log(back == chunks ? "Data matches." : "DATA MISMATCH!")
         try client.remove(in: folder, name: "data.bin", isDirectory: false)
+
+        // Small operations: round-trip latency, and where the time goes for small files.
+        func time(_ count: Int, _ body: (Int) throws -> Void) rethrows -> Double {
+            let start = Date()
+            for index in 0..<count { try body(index) }
+            return Date().timeIntervalSince(start) / Double(count) * 1000
+        }
+        let rtt = try time(500) { _ in try client.getAttributes(root) }
+        log(String(format: "GETATTR round trip: %.2f ms", rtt))
+        let small = Array("small file\n".utf8)
+        var files: [[UInt8]] = []
+        let create = try time(200) { i in files.append(try client.createFile(in: folder, name: "s\(i)")) }
+        let write = try time(200) { i in try client.writeOnce(files[i], small) }
+        let commit = try time(200) { i in try client.commit(files[i]) }
+        let remove = try time(200) { i in try client.remove(in: folder, name: "s\(i)", isDirectory: false) }
+        log(String(format: "Small files, per file: CREATE %.2f ms, WRITE %.2f ms, COMMIT (fsync) %.2f ms, REMOVE %.2f ms", create, write, commit, remove))
         try client.remove(in: root, name: folderName, isDirectory: true)
         log("REMOVE and RMDIR OK")
     } catch {

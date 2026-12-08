@@ -50,6 +50,21 @@ public final class NFSClient {
         try check(&reply, isDirectory ? "RMDIR \(name)" : "REMOVE \(name)")
     }
 
+    public func getAttributes(_ handle: [UInt8]) throws {
+        var reply = try nfs(.getattr) { $0.opaque(handle) }
+        try check(&reply, "GETATTR")
+    }
+
+    public func writeOnce(_ file: [UInt8], _ data: [UInt8]) throws {
+        var reply = try nfs(.write) { $0.opaque(file); $0.u64(0); $0.u32(UInt32(data.count)); $0.u32(0); $0.opaque(data) }
+        try check(&reply, "WRITE")
+    }
+
+    public func commit(_ file: [UInt8]) throws {
+        var reply = try nfs(.commit) { $0.opaque(file); $0.u64(0); $0.u32(0) }
+        try check(&reply, "COMMIT")
+    }
+
     /// Writes `chunks` sequentially from offset 0, keeping up to `depth` requests in flight.
     public func write(_ file: [UInt8], chunks: [[UInt8]], depth: Int = 16) throws {
         var offset: UInt64 = 0

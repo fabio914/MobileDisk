@@ -13,7 +13,7 @@ enum Mounter {
             "vers=3", "tcp", "port=\(port)", "mountport=\(port)",
             // File locks are kept on the Mac (the server has no lock manager).
             "locallocks",
-            "rsize=1048576", "wsize=1048576", "dsize=65536", "readahead=32",
+            "rsize=1048576", "wsize=1048576", "dsize=65536", "readahead=128",
             // Operations can be interrupted (Ctrl-C) if the device goes away.
             "intr",
         ].joined(separator: ",")
