@@ -208,25 +208,25 @@ final class NFSHandler {
             let count = min(Int(try a.u32()), Self.maxTransferSize)
             let size = item.attributes.size
             let wanted = offset >= size ? 0 : Int(min(UInt64(count), size - offset))
-            // Read straight into the reply. The attributes and count come first in the reply, so
-            // read into a scratch writer for the data and splice.
-            var data = XDRWriter(capacity: wanted + 8)
+            // Read straight into the reply buffer. The count and eof fields come before the data,
+            // so they're written as placeholders and filled in afterwards.
+            w.u32(NFSStatus.ok.rawValue)
+            w.postOpAttributes(item.attributes)
+            let countOffset = w.count
+            w.u32(0)
+            let eofOffset = w.count
+            w.bool(false)
             var readError: NFSStatus?
-            let read = data.opaque(maxCount: wanted) { buffer in
+            let read = w.opaque(maxCount: wanted) { buffer in
                 do { return try fs.read(item, offset: offset, into: buffer) } catch let error as NFSStatus {
                     readError = error
                     return -1
                 } catch { return -1 }
             }
             if let readError { throw readError }
-            let attributes = fs.currentAttributes(of: item) ?? item.attributes
-            let eof = offset + UInt64(max(read, 0)) >= attributes.size
-            w.u32(NFSStatus.ok.rawValue)
-            w.postOpAttributes(attributes)
-            w.u32(UInt32(max(read, 0)))
-            w.bool(eof)
-            w.appendRaw(data.bytes)
-            statistics.addRead(max(read, 0))
+            w.setU32(UInt32(read), at: countOffset)
+            w.setU32(offset + UInt64(read) >= size ? 1 : 0, at: eofOffset)
+            statistics.addRead(read)
 
         case .write:
             let item = try fs.resolve(try a.opaque(max: 64))

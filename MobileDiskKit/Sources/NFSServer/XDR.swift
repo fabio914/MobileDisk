@@ -98,19 +98,14 @@ struct XDRWriter {
     /// bytes into the buffer it gets and returns how many it wrote (or a negative value on error,
     /// in which case nothing is appended and the error value is returned).
     mutating func opaque(maxCount: Int, fill: (UnsafeMutableRawBufferPointer) -> Int) -> Int {
-        let lengthOffset = bytes.count
-        u32(0)
-        let dataOffset = bytes.count
-        bytes.append(contentsOf: repeatElement(0, count: maxCount))
-        let written = bytes.withUnsafeMutableBytes { buffer in
-            fill(UnsafeMutableRawBufferPointer(rebasing: buffer[dataOffset..<(dataOffset + maxCount)]))
-        }
-        guard written >= 0 else {
-            bytes.removeSubrange(lengthOffset...)
-            return written
-        }
-        bytes.removeSubrange((dataOffset + written)...)
-        setU32(UInt32(written), at: lengthOffset)
+        // Fill a raw buffer, then append it with one copy. (Growing the array with zeros first
+        // goes element by element in unoptimized builds, which made reads 10 times slower.)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: max(maxCount, 1), alignment: 16)
+        defer { buffer.deallocate() }
+        let written = fill(UnsafeMutableRawBufferPointer(rebasing: buffer[0..<maxCount]))
+        guard written >= 0 else { return written }
+        u32(UInt32(written))
+        bytes.append(contentsOf: UnsafeRawBufferPointer(rebasing: buffer[0..<written]))
         pad(written)
         return written
     }
@@ -123,7 +118,6 @@ struct XDRWriter {
     }
 
     private mutating func pad(_ count: Int) {
-        let padding = (4 - count % 4) % 4
-        if padding > 0 { bytes.append(contentsOf: repeatElement(0, count: padding)) }
+        for _ in 0..<((4 - count % 4) % 4) { bytes.append(0) }
     }
 }

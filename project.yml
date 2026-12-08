@@ -61,3 +61,6 @@ schemes:
     build:
       targets:
         MobileDisk: all
+    # Run optimized builds: the server is much slower unoptimized.
+    run:
+      config: Release

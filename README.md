@@ -89,9 +89,19 @@ mobiledisk serve ~/some/folder                   # run the server on the Mac, fo
 ```
 
 `check` bypasses the Mac's NFS client and macOS's network-volume permission, so it tells a server
-problem apart from a Mac-side one. First result (iPhone 15 Pro on a USB 2 cable, 480 Mb/s link):
-about 31 MB/s each way, which is the most USB 2 allows. `system_profiler SPUSBHostDataType`
-shows the link speed.
+problem apart from a Mac-side one.
+
+Measured with an iPhone 15 Pro on a MacBook Pro (1 GB, 1 MB requests, 16 in flight):
+
+| Link | Write | Read |
+|---|---|---|
+| USB 2 (480 Mb/s) | 31 MB/s | 31 MB/s |
+| USB 3 (5 Gb/s) | 240 MB/s | 385 MB/s |
+
+`system_profiler SPUSBHostDataType` shows the link speed. If a USB 3 cable still gives 480 Mb/s,
+unlock the phone, replug, and try the plug the other way up: in our tests the iPhone only brought
+up USB 3 unlocked, and in one orientation. `ioreg -r -c AppleTCControllerType10 -l` shows what
+the port negotiated (`TransportsActive`).
 
 To check a mount end to end (big file write/read speed, checksum, 1000 small files, renames,
 deletes), run this in your own terminal:
