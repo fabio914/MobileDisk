@@ -11,6 +11,12 @@ final class NFSHandler {
     var log: (String) -> Void
     /// Logs every NFS call (set MOBILEDISK_VERBOSE=1).
     var verbose = ProcessInfo.processInfo.environment["MOBILEDISK_VERBOSE"] == "1"
+    /// Logs every NFS call with its duration (set MOBILEDISK_TRACE=1). Calls slower than half a
+    /// second are always logged.
+    var trace = ProcessInfo.processInfo.environment["MOBILEDISK_TRACE"] == "1"
+    private let inFlight = LockedValue(0)
+    /// Details of the current call for the trace (size, offset, sync mode).
+    private static let detailKey = "MobileDisk.traceDetail"
 
     init(fileSystem: ExportedFileSystem, statistics: ServerStatistics,
          accessCode: @escaping () -> String?, log: @escaping (String) -> Void) {
@@ -106,6 +112,19 @@ final class NFSHandler {
         }
         fileSystem.noteCaller(uid: call.uid, gid: call.gid, isMount: false)
         if verbose { log("NFS \(procedure) uid \(call.uid.map(String.init) ?? "-")") }
+        let started = DispatchTime.now().uptimeNanoseconds
+        inFlight.value += 1
+        Thread.current.threadDictionary[Self.detailKey] = nil
+        defer {
+            let concurrent = inFlight.value
+            inFlight.value -= 1
+            let milliseconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            if trace || milliseconds > 500 {
+                let detail = Thread.current.threadDictionary[Self.detailKey] as? String ?? ""
+                log(String(format: "%@ xid %u %.2f ms (in flight %d)%@%@%@", "\(procedure)", call.xid, milliseconds,
+                           concurrent, detail.isEmpty ? "" : " ", detail, milliseconds > 500 ? " SLOW" : ""))
+            }
+        }
         let capacity = procedure == .read ? Self.maxTransferSize + 256 : 512
         var writer = RPC.acceptedReply(xid: call.xid, status: .success, capacity: capacity)
         do {
@@ -234,6 +253,7 @@ final class NFSHandler {
             _ = try a.u32() // count; the data's own length is used
             let stable = try a.u32()
             let data = try a.opaqueSlice(max: Self.maxTransferSize)
+            if trace { Thread.current.threadDictionary[Self.detailKey] = "offset \(offset) size \(data.count) \(["UNSTABLE", "DATA_SYNC", "FILE_SYNC"][Int(min(stable, 2))])" }
             let before = PreOperationAttributes(item.attributes)
             do {
                 try fs.write(item, offset: offset, data: data, sync: stable != 0)

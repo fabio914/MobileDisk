@@ -7,16 +7,17 @@ enum Mounter {
         let description: String
     }
 
-    static func mount(host: String, port: UInt16, exportPath: String, at mountPoint: String) throws {
+    /// `browse: false` hides the mount from Finder (used when it only holds the disk image).
+    static func mount(host: String, port: UInt16, exportPath: String, at mountPoint: String, browse: Bool = true) throws {
         try FileManager.default.createDirectory(atPath: mountPoint, withIntermediateDirectories: true)
-        let options = [
+        let options = ([
             "vers=3", "tcp", "port=\(port)", "mountport=\(port)",
             // File locks are kept on the Mac (the server has no lock manager).
             "locallocks",
             "rsize=1048576", "wsize=1048576", "dsize=65536", "readahead=128",
             // Operations can be interrupted (Ctrl-C) if the device goes away.
             "intr",
-        ].joined(separator: ",")
+        ] + (browse ? [] : ["nobrowse"])).joined(separator: ",")
         let result = run("/sbin/mount_nfs", ["-o", options, "\(host):\(exportPath)", mountPoint])
         guard result.status == 0 else {
             throw Failure(description: "mount_nfs failed (\(result.status)): \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
@@ -30,12 +31,18 @@ enum Mounter {
 
     /// Whether an NFS file system is mounted exactly at `mountPoint`.
     static func isMounted(_ mountPoint: String) -> Bool {
+        mountedFileSystemType(at: mountPoint) == "nfs"
+    }
+
+    /// The type of the file system mounted exactly at `mountPoint` ("nfs", "apfs"…), or nil if
+    /// nothing is mounted there.
+    static func mountedFileSystemType(at mountPoint: String) -> String? {
         var fs = statfs()
-        guard statfs(mountPoint, &fs) == 0 else { return false }
+        guard statfs(mountPoint, &fs) == 0 else { return nil }
         let onName = withUnsafeBytes(of: fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         let typeName = withUnsafeBytes(of: fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         let resolved = URL(fileURLWithPath: mountPoint).resolvingSymlinksInPath().path
-        return typeName == "nfs" && (onName == mountPoint || onName == resolved)
+        return onName == mountPoint || onName == resolved ? typeName : nil
     }
 
     @discardableResult

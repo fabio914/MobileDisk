@@ -11,6 +11,12 @@ Usage:
   mobiledisk mount [--device <UDID>] [--at <folder>] [--no-open]
       Mount over USB. Keep this running while you use the disk; Ctrl-C unmounts it.
 
+  mobiledisk mount --image [--size <size>] [--name <volume name>] [--image-file <x.sparsebundle>] ...
+      Disk-image mode: keep an APFS disk image (sparse bundle) on the device and attach it as a
+      removable disk in /Volumes. Much faster for many small files (projects, git), and it
+      behaves exactly like a local disk. The first run creates the image; --size sets its
+      maximum (such as 200g; default: the device's free space). Works with --wifi too.
+
   mobiledisk mount --wifi --code <code> [--host <address>] [--port <port>] [--at <folder>] [--no-open]
       Mount over Wi-Fi. Without --host, finds the app with Bonjour. The code is shown in the app.
 
@@ -21,7 +27,8 @@ Usage:
   mobiledisk serve <folder> [--port <port>] [--remote --code <code>]
       Run the server on this Mac and export <folder>, for testing without a device.
 
-The default mount point is ~/MobileDisk.
+The default mount point is ~/MobileDisk. In disk-image mode the share is mounted, hidden, at
+~/.mobiledisk/share and the disk appears in /Volumes.
 """
 
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -71,7 +78,13 @@ case "devices":
 case "mount":
     let wifi = flag("--wifi")
     let noOpen = flag("--no-open")
-    let mountPoint = (option("--at") ?? "~/MobileDisk").expandingTildeInPath
+    let imageMode = flag("--image")
+    let imageSize = option("--size")
+    let volumeName = option("--name") ?? "MobileDisk"
+    let imageFile = option("--image-file") ?? DiskImage.defaultName
+    let explicitMountPoint = option("--at")
+    // In disk-image mode the share only holds the image, so it's mounted out of sight.
+    let mountPoint = (explicitMountPoint ?? (imageMode ? "~/.mobiledisk/share" : "~/MobileDisk")).expandingTildeInPath
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
 
     if Mounter.isMounted(mountPoint) { fail("something is already mounted at \(mountPoint)") }
@@ -124,23 +137,82 @@ case "mount":
     }
 
     do {
-        try Mounter.mount(host: host, port: localPort, exportPath: exportPath, at: mountPoint)
+        try Mounter.mount(host: host, port: localPort, exportPath: exportPath, at: mountPoint, browse: !imageMode)
     } catch {
         fail("\(error)")
     }
-    log("Mounted at \(mountPoint). Press Ctrl-C to unmount.")
-    if !noOpen { Mounter.run("/usr/bin/open", [mountPoint]) }
 
-    func finish(_ reason: String, force: Bool) -> Never {
+    var image: DiskImage.Attached?
+    if imageMode {
+        log("Share mounted at \(mountPoint).")
+        let imagePath = mountPoint + "/" + imageFile
+        do {
+            if !FileManager.default.fileExists(atPath: imagePath) {
+                let size = imageSize ?? DiskImage.defaultSize(forShareAt: mountPoint)
+                log("Creating \(imageFile) on the device (up to \(size); it grows as you fill it)…")
+                try DiskImage.create(at: imagePath, size: size, volumeName: volumeName)
+            }
+            log("Attaching the disk image…")
+            image = try DiskImage.attach(imagePath)
+        } catch {
+            _ = Mounter.unmount(mountPoint)
+            fail("\(error)")
+        }
+        log("Disk attached at \(image!.mountPoint) (\(image!.device)). Press Ctrl-C to eject.")
+        if !noOpen { Mounter.run("/usr/bin/open", [image!.mountPoint]) }
+    } else {
+        log("Mounted at \(mountPoint). Press Ctrl-C to unmount.")
+        if !noOpen { Mounter.run("/usr/bin/open", [mountPoint]) }
+    }
+
+    /// Unmounts and exits. Returns only if the disk is busy and couldn't be ejected.
+    func finish(_ reason: String, force: Bool) {
         log(reason)
+        if force {
+            // The device is gone: drop the share first so the image's pending I/O fails instead
+            // of waiting forever, then drop the image.
+            if Mounter.isMounted(mountPoint) { _ = Mounter.unmount(mountPoint, force: true) }
+            if let image { DiskImage.detach(image.device, force: true) }
+            log("Force-unmounted. Data the Mac hadn't written yet may be lost.")
+            exit(1)
+        }
+        // Normal order: eject the image (which writes out everything), then the share.
+        if let image, DiskImage.isAttached(image) {
+            if DiskImage.detach(image.device, force: false) {
+                log("Ejected \(image.mountPoint).")
+            } else {
+                log("Couldn't eject \(image.mountPoint): something is still using it. Close it and press Ctrl-C again, or eject it in Finder.")
+                return
+            }
+        }
         if Mounter.isMounted(mountPoint) {
-            if Mounter.unmount(mountPoint, force: force) || Mounter.unmount(mountPoint, force: true) {
+            if Mounter.unmount(mountPoint) || Mounter.unmount(mountPoint, force: true) {
                 log("Unmounted.")
             } else {
-                log("Couldn't unmount \(mountPoint); something may still be using it. Try: umount -f \(mountPoint)")
+                log("Couldn't unmount \(mountPoint); something may still be using it. Try: diskutil unmount force \(mountPoint)")
             }
         }
         exit(0)
+    }
+
+    func monitor() -> Never {
+        while true {
+            Thread.sleep(forTimeInterval: 2)
+            if let image, !DiskImage.isAttached(image) {
+                finish("The disk was ejected; unmounting the share.", force: false)
+            }
+            if !Mounter.isMounted(mountPoint) {
+                if let image { DiskImage.detach(image.device, force: true) }
+                log("The share was unmounted (ejected in Finder?).")
+                exit(0)
+            }
+            if let usbDevice {
+                let stillThere = (try? USBMux.listDevices().contains { $0.id == usbDevice.id }) ?? true
+                if !stillThere {
+                    finish("The device was disconnected; force-unmounting so the Mac doesn't hang.", force: true)
+                }
+            }
+        }
     }
 
     signal(SIGINT, SIG_IGN)
@@ -152,21 +224,7 @@ case "mount":
         source.resume()
         return source
     }
-    withExtendedLifetime(sources) {
-        while true {
-            Thread.sleep(forTimeInterval: 2)
-            if !Mounter.isMounted(mountPoint) {
-                log("The disk was unmounted (ejected in Finder?).")
-                exit(0)
-            }
-            if let usbDevice {
-                let stillThere = (try? USBMux.listDevices().contains { $0.id == usbDevice.id }) ?? true
-                if !stillThere {
-                    finish("The device was disconnected; force-unmounting so the Mac doesn't hang.", force: true)
-                }
-            }
-        }
-    }
+    withExtendedLifetime(sources) { monitor() }
 
 case "check":
     let megabytes = option("--mb").flatMap(Int.init) ?? 256

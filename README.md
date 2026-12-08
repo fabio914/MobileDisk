@@ -83,6 +83,7 @@ Other commands:
 mobiledisk devices                               # devices usbmuxd can see
 mobiledisk mount --wifi --code ABCD2345          # over Wi-Fi (code from the app)
 mobiledisk mount --at ~/Somewhere --no-open
+mobiledisk mount --image                         # disk-image mode (see below)
 mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
                                                  # write, read back, verify and time, no mount
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
@@ -102,6 +103,34 @@ Measured with an iPhone 15 Pro on a MacBook Pro (1 GB, 1 MB requests, 16 in flig
 unlock the phone, replug, and try the plug the other way up: in our tests the iPhone only brought
 up USB 3 unlocked, and in one orientation. `ioreg -r -c AppleTCControllerType10 -l` shows what
 the port negotiated (`TransportsActive`).
+
+### Disk-image mode
+
+`mobiledisk mount --image` keeps an APFS sparse bundle (`MobileDisk.sparsebundle`) in the app's
+Documents folder and attaches it as a removable disk in `/Volumes`. The share it lives on is
+mounted out of sight at `~/.mobiledisk/share`. The image only takes space on the device as it
+fills; `--size` sets its maximum (default: the device's free space when it's created).
+
+Use it for projects, git repositories and anything with many small files. The Mac's own APFS
+handles files and metadata, so it behaves like a local disk (extended attributes, Spotlight,
+file watching) and only 8 MB band files cross the cable. On the device you see band files, not
+your files. Ctrl-C ejects the image, then unmounts the share.
+
+Smoke test on an iPhone 15 Pro over a 10 Gb/s USB link:
+
+| | Plain mount | Disk-image mode |
+|---|---|---|
+| Write 1 GB (`cp`) | ~210 MB/s | 222 MB/s |
+| Create 1000 small files | 13–17 s | 0.19 s |
+| Delete 1000 small files | 7–13 s | 0.05 s |
+
+(The plain-mount small-file numbers were measured before the FSSTAT fix below, which should
+improve them too.)
+
+FSSTAT (free space) used to ask iOS for "available capacity for important usage" on every call,
+which can take seconds; a disk image asks for free space constantly. It now answers at once from
+a value refreshed in the background every 30 seconds. `MOBILEDISK_TRACE=1` logs every call with
+its duration; calls over half a second are always logged.
 
 To check a mount end to end (big file write/read speed, checksum, 1000 small files, renames,
 deletes), run this in your own terminal:

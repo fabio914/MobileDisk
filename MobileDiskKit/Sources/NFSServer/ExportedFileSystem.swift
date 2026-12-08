@@ -446,6 +446,26 @@ final class ExportedFileSystem {
         var freeFiles: UInt64
     }
 
+    private let importantCapacity = LockedValue<(value: UInt64?, updated: Date?, refreshing: Bool)>((nil, nil, false))
+    private static let importantCapacityLifetime: TimeInterval = 30
+
+    /// The cached "available for important usage" capacity; starts a background refresh when
+    /// it's missing or older than 30 seconds. Never waits for the refresh.
+    private func importantUsageCapacity() -> UInt64? {
+        let current = importantCapacity.value
+        let stale = current.updated.map { Date().timeIntervalSince($0) > Self.importantCapacityLifetime } ?? true
+        if stale && !current.refreshing {
+            importantCapacity.value = (current.value, current.updated, true)
+            let url = URL(fileURLWithPath: rootPath)
+            DispatchQueue.global(qos: .utility).async { [importantCapacity] in
+                let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                let value = values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? UInt64($0) : nil }
+                importantCapacity.value = (value, Date(), false)
+            }
+        }
+        return current.value
+    }
+
     func volumeStatistics() throws -> VolumeStatistics {
         var fs = statfs()
         guard statfs(rootPath, &fs) == 0 else { throw NFSStatus(errno: errno) }
@@ -458,13 +478,12 @@ final class ExportedFileSystem {
             freeFiles: UInt64(fs.f_ffree)
         )
         // On iOS, space the system can purge (caches, offloaded apps) counts as available for
-        // things the user asked for.
-        let url = URL(fileURLWithPath: rootPath)
-        if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
-           let important = values.volumeAvailableCapacityForImportantUsage, important > 0,
-           UInt64(important) > statistics.availableBytes {
-            statistics.availableBytes = UInt64(important)
-            statistics.freeBytes = max(statistics.freeBytes, UInt64(important))
+        // things the user asked for. Working that out can take seconds, and clients ask for
+        // free space very often (a disk image checks before many writes), so FSSTAT answers
+        // from the last known value and refreshes it in the background.
+        if let important = importantUsageCapacity(), important > statistics.availableBytes {
+            statistics.availableBytes = important
+            statistics.freeBytes = max(statistics.freeBytes, important)
         }
         return statistics
     }
