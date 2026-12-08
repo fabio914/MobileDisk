@@ -1,0 +1,12 @@
+// Shared build settings, applied to every target.
+//
+// Per-developer values live in Config/Secrets.xcconfig, which is git-ignored.
+// Copy Config/Secrets.example.xcconfig to Config/Secrets.xcconfig and fill it in.
+
+// Bundle identifier of the app.
+APP_BUNDLE_IDENTIFIER = com.example.MobileDisk
+
+// Your Apple developer team ID, used for code signing.
+DEVELOPMENT_TEAM =
+
+#include? "Secrets.xcconfig"

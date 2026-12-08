@@ -1,0 +1,220 @@
+import Foundation
+import NFSServer
+
+let usage = """
+mobiledisk: use the MobileDisk app on an iPhone, iPad or Vision Pro as a disk on this Mac.
+
+Usage:
+  mobiledisk devices
+      List iPhones and iPads that usbmuxd can see.
+
+  mobiledisk mount [--device <UDID>] [--at <folder>] [--no-open]
+      Mount over USB. Keep this running while you use the disk; Ctrl-C unmounts it.
+
+  mobiledisk mount --wifi --code <code> [--host <address>] [--port <port>] [--at <folder>] [--no-open]
+      Mount over Wi-Fi. Without --host, finds the app with Bonjour. The code is shown in the app.
+
+  mobiledisk serve <folder> [--port <port>] [--remote --code <code>]
+      Run the server on this Mac and export <folder>, for testing without a device.
+
+The default mount point is ~/MobileDisk.
+"""
+
+var arguments = Array(CommandLine.arguments.dropFirst())
+
+func option(_ name: String) -> String? {
+    guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+    let value = arguments[index + 1]
+    arguments.removeSubrange(index...(index + 1))
+    return value
+}
+
+func flag(_ name: String) -> Bool {
+    guard let index = arguments.firstIndex(of: name) else { return false }
+    arguments.remove(at: index)
+    return true
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("error: \(message)\n".utf8))
+    exit(1)
+}
+
+func log(_ message: String) {
+    let time = Date().formatted(date: .omitted, time: .standard)
+    print("[\(time)] \(message)")
+    fflush(stdout)
+}
+
+guard let command = arguments.first else {
+    print(usage)
+    exit(0)
+}
+arguments.removeFirst()
+
+switch command {
+case "devices":
+    do {
+        let devices = try USBMux.listDevices()
+        if devices.isEmpty { print("No devices.") }
+        for device in devices {
+            print("\(device.udid)  \(device.connectionType)  (usbmux id \(device.id))")
+        }
+    } catch {
+        fail("\(error)")
+    }
+
+case "mount":
+    let wifi = flag("--wifi")
+    let noOpen = flag("--no-open")
+    let mountPoint = (option("--at") ?? "~/MobileDisk").expandingTildeInPath
+    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+
+    if Mounter.isMounted(mountPoint) { fail("something is already mounted at \(mountPoint)") }
+
+    var usbDevice: USBMux.Device?
+    let host: String
+    let localPort: UInt16
+    let exportPath: String
+
+    if wifi {
+        guard let code = option("--code") else { fail("--wifi needs --code (shown in the app)") }
+        exportPath = "/" + code
+        if let explicitHost = option("--host") {
+            host = explicitHost
+            localPort = port
+        } else {
+            log("Looking for MobileDisk on the network…")
+            let services = WiFiDiscovery.find()
+            guard let service = services.first else {
+                fail("no MobileDisk found over Wi-Fi. Is the app open with Wi-Fi sharing on, on the same network?")
+            }
+            log("Found \"\(service.name)\" at \(service.host):\(service.port)")
+            host = service.host
+            localPort = service.port
+        }
+    } else {
+        let wanted = option("--device")
+        let devices: [USBMux.Device]
+        do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
+        guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
+            fail(wanted == nil ? "no device connected over USB. Connect it with a cable and trust this Mac."
+                               : "device \(wanted!) is not connected over USB")
+        }
+        usbDevice = device
+        // Check that the app is listening before involving the NFS client.
+        do {
+            let probe = try USBMux.connect(deviceID: device.id, port: port)
+            close(probe)
+        } catch {
+            fail("\(error)")
+        }
+        let forwarder = PortForwarder(deviceID: device.id, devicePort: port)
+        forwarder.log = log
+        do { try forwarder.start() } catch { fail("can't start the USB forwarder: \(error)") }
+        log("USB: device \(device.udid), port \(port) forwarded to 127.0.0.1:\(forwarder.localPort)")
+        host = "127.0.0.1"
+        localPort = forwarder.localPort
+        exportPath = "/"
+        Forwarders.keep(forwarder)
+    }
+
+    do {
+        try Mounter.mount(host: host, port: localPort, exportPath: exportPath, at: mountPoint)
+    } catch {
+        fail("\(error)")
+    }
+    log("Mounted at \(mountPoint). Press Ctrl-C to unmount.")
+    if !noOpen { Mounter.run("/usr/bin/open", [mountPoint]) }
+
+    func finish(_ reason: String, force: Bool) -> Never {
+        log(reason)
+        if Mounter.isMounted(mountPoint) {
+            if Mounter.unmount(mountPoint, force: force) || Mounter.unmount(mountPoint, force: true) {
+                log("Unmounted.")
+            } else {
+                log("Couldn't unmount \(mountPoint); something may still be using it. Try: umount -f \(mountPoint)")
+            }
+        }
+        exit(0)
+    }
+
+    signal(SIGINT, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
+    let signalQueue = DispatchQueue(label: "signals")
+    let sources = [SIGINT, SIGTERM].map { number in
+        let source = DispatchSource.makeSignalSource(signal: number, queue: signalQueue)
+        source.setEventHandler { finish("Unmounting…", force: false) }
+        source.resume()
+        return source
+    }
+    withExtendedLifetime(sources) {
+        while true {
+            Thread.sleep(forTimeInterval: 2)
+            if !Mounter.isMounted(mountPoint) {
+                log("The disk was unmounted (ejected in Finder?).")
+                exit(0)
+            }
+            if let usbDevice {
+                let stillThere = (try? USBMux.listDevices().contains { $0.id == usbDevice.id }) ?? true
+                if !stillThere {
+                    finish("The device was disconnected; force-unmounting so the Mac doesn't hang.", force: true)
+                }
+            }
+        }
+    }
+
+case "serve":
+    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+    let remote = flag("--remote")
+    let code = option("--code")
+    guard let folder = arguments.first else { fail("serve needs a folder") }
+    if remote, code == nil { fail("--remote needs --code") }
+    let configuration = NFSServer.Configuration(
+        rootURL: URL(fileURLWithPath: folder.expandingTildeInPath),
+        port: port, allowRemoteClients: remote, accessCode: code,
+        serviceName: remote ? Host.current().localizedName ?? "Mac" : nil
+    )
+    let server: NFSServer
+    do { server = try NFSServer(configuration: configuration) } catch { fail("can't export \(folder): \(error)") }
+    server.logHandler = log
+    server.stateHandler = { state in
+        switch state {
+        case .ready(let port):
+            log("Serving \(configuration.rootURL.path) on port \(port)\(remote ? " (remote clients allowed)" : " (local only)")")
+            log("Mount with: mkdir -p /tmp/md && mount_nfs -o vers=3,tcp,port=\(port),mountport=\(port),locallocks 127.0.0.1:/ /tmp/md")
+        case .failed(let message):
+            fail(message)
+        default:
+            break
+        }
+    }
+    server.start()
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    var last = server.statistics.snapshot
+    timer.schedule(deadline: .now() + 5, repeating: 5)
+    timer.setEventHandler {
+        let now = server.statistics.snapshot
+        if now != last {
+            let read = Double(now.bytesRead - last.bytesRead) / 5 / 1_000_000
+            let written = Double(now.bytesWritten - last.bytesWritten) / 5 / 1_000_000
+            log(String(format: "connections %d, read %.1f MB/s, written %.1f MB/s", now.activeConnections, read, written))
+            last = now
+        }
+    }
+    timer.resume()
+    dispatchMain()
+
+default:
+    print(usage)
+    exit(1)
+}
+
+enum Forwarders {
+    static var all: [PortForwarder] = []
+    static func keep(_ forwarder: PortForwarder) { all.append(forwarder) }
+}
+
+extension String {
+    var expandingTildeInPath: String { (self as NSString).expandingTildeInPath }
+}

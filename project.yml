@@ -1,0 +1,63 @@
+name: MobileDisk
+options:
+  deploymentTarget:
+    iOS: "18.0"
+    visionOS: "2.0"
+  createIntermediateGroups: true
+# Per-developer values (bundle ID, team) come from Config/Secrets.xcconfig,
+# included by Config/App.xcconfig. See Config/Secrets.example.xcconfig.
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  # The NFS server (shared with the Mac tool) lives in this local Swift package.
+  MobileDiskKit:
+    path: MobileDiskKit
+targets:
+  MobileDisk:
+    type: application
+    supportedDestinations: [iOS, visionOS]
+    sources:
+      - App
+    dependencies:
+      - package: MobileDiskKit
+        product: NFSServer
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: MobileDisk
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
+        # Wi-Fi sharing: the Mac finds the app with Bonjour.
+        NSLocalNetworkUsageDescription: MobileDisk shares its disk with your Mac over Wi-Fi when you turn that on.
+        NSBonjourServices:
+          - _mobiledisk._tcp
+        # The shared disk is the Documents folder; show it in the Files app and in Finder's
+        # device window too.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER)
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2,7"
+schemes:
+  MobileDisk:
+    build:
+      targets:
+        MobileDisk: all
