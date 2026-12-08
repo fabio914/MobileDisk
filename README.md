@@ -83,8 +83,15 @@ Other commands:
 mobiledisk devices                               # devices usbmuxd can see
 mobiledisk mount --wifi --code ABCD2345          # over Wi-Fi (code from the app)
 mobiledisk mount --at ~/Somewhere --no-open
+mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
+                                                 # write, read back, verify and time, no mount
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
 ```
+
+`check` bypasses the Mac's NFS client and macOS's network-volume permission, so it tells a server
+problem apart from a Mac-side one. First result (iPhone 15 Pro on a USB 2 cable, 480 Mb/s link):
+about 31 MB/s each way, which is the most USB 2 allows. `system_profiler SPUSBHostDataType`
+shows the link speed.
 
 To check a mount end to end (big file write/read speed, checksum, 1000 small files, renames,
 deletes), run this in your own terminal:

@@ -14,6 +14,10 @@ Usage:
   mobiledisk mount --wifi --code <code> [--host <address>] [--port <port>] [--at <folder>] [--no-open]
       Mount over Wi-Fi. Without --host, finds the app with Bonjour. The code is shown in the app.
 
+  mobiledisk check [--device <UDID>] [--mb <size>]
+      Talk NFS straight to the app over USB (no mount): create a folder and a file, write and
+      read back <size> MB (default 256) with timings, then clean up.
+
   mobiledisk serve <folder> [--port <port>] [--remote --code <code>]
       Run the server on this Mac and export <folder>, for testing without a device.
 
@@ -162,6 +166,49 @@ case "mount":
                 }
             }
         }
+    }
+
+case "check":
+    let megabytes = option("--mb").flatMap(Int.init) ?? 256
+    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+    let wanted = option("--device")
+    let devices: [USBMux.Device]
+    do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
+    guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
+        fail("no device connected over USB")
+    }
+    do {
+        let client = NFSClient(socket: try USBMux.connect(deviceID: device.id, port: port))
+        let root = try client.mount("/")
+        log("MOUNT / OK")
+        let folderName = ".mobiledisk-check-\(getpid())"
+        let folder = try client.makeDirectory(in: root, name: folderName)
+        log("MKDIR OK")
+        let file = try client.createFile(in: folder, name: "data.bin")
+        log("CREATE OK")
+        let chunkSize = 1 << 20
+        var generator = SystemRandomNumberGenerator()
+        let pattern = (0..<chunkSize).map { _ in UInt8.random(in: 0...255, using: &generator) }
+        let chunks = (0..<megabytes).map { index -> [UInt8] in
+            var chunk = pattern
+            chunk[0] = UInt8(truncatingIfNeeded: index) // make each chunk distinct
+            chunk[1] = UInt8(truncatingIfNeeded: index >> 8)
+            return chunk
+        }
+        var start = Date()
+        try client.write(file, chunks: chunks)
+        var seconds = Date().timeIntervalSince(start)
+        log(String(format: "WRITE %d MB in %.2f s: %.1f MB/s (includes COMMIT/fsync)", megabytes, seconds, Double(megabytes) * 1.048576 / seconds))
+        start = Date()
+        let back = try client.read(file, chunkSize: chunkSize, count: megabytes)
+        seconds = Date().timeIntervalSince(start)
+        log(String(format: "READ  %d MB in %.2f s: %.1f MB/s", megabytes, seconds, Double(megabytes) * 1.048576 / seconds))
+        log(back == chunks ? "Data matches." : "DATA MISMATCH!")
+        try client.remove(in: folder, name: "data.bin", isDirectory: false)
+        try client.remove(in: root, name: folderName, isDirectory: true)
+        log("REMOVE and RMDIR OK")
+    } catch {
+        fail("\(error)")
     }
 
 case "serve":
