@@ -115,7 +115,13 @@ public final class DeviceConnection: @unchecked Sendable {
 
     private func openSocket() throws -> Int32 {
         switch transport {
-        case .usb(let device): return try USBMux.connect(deviceID: device.id, port: port)
+        case .usb(let device):
+            let fd = try USBMux.connect(deviceID: device.id, port: port)
+            // Don't wait forever if the cable's link drops in the middle of a call.
+            var timeout = timeval(tv_sec: 10, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            return fd
         case .wifi(_, let host, let port, _): return try TCPConnection.open(host: host, port: port)
         }
     }

@@ -87,6 +87,14 @@ final class AppModel {
     }
 
     private func usbDevicesChanged(_ found: [USBMux.Device]) {
+        // A device that reconnected has a new usbmuxd id; the old controller can't reach it.
+        // Replace it, unless something is mounted through it (its heartbeat then notices the
+        // old connection is gone and force-unmounts first).
+        devices.removeAll { controller in
+            guard case .usb(let udid) = controller.kind, !controller.isInUse,
+                  let current = found.first(where: { $0.udid == udid }) else { return false }
+            return controller.usbDeviceID != current.id
+        }
         let udids = Set(found.map(\.udid))
         for device in found where !devices.contains(where: { $0.kind == .usb(udid: device.udid) }) {
             add(DeviceController(usb: device))

@@ -99,6 +99,18 @@ struct DeviceView: View {
     }
 
     private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            headerRow
+            if isSlowUSB {
+                Label("USB 2 speed (about 35 MB/s at best). With a USB 3 cable: unlock the device, unplug it and plug it back in, and if it's still slow, turn the plug over.",
+                      systemImage: "tortoise")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var headerRow: some View {
         HStack(alignment: .firstTextBaseline) {
             Image(systemName: device.isUSB ? "cable.connector" : "wifi")
                 .foregroundStyle(.secondary)
@@ -106,6 +118,7 @@ struct DeviceView: View {
                 Text(device.title).font(.body.weight(.semibold))
                 Text(connectionText).font(.caption)
                     .foregroundStyle(isSlowUSB ? .orange : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -124,9 +137,7 @@ struct DeviceView: View {
     private var connectionText: String {
         guard device.isUSB else { return "Wi-Fi · slower than USB" }
         guard let speed = device.snapshot.linkSpeed else { return "USB" }
-        var text = MobileDiskControl.describe(linkSpeed: speed)
-        if isSlowUSB { text += " · unlock the device and replug for USB 3" }
-        return text
+        return MobileDiskControl.describe(linkSpeed: speed)
     }
 
     private var isSlowUSB: Bool {
@@ -158,7 +169,7 @@ struct DeviceView: View {
         HStack {
             Image(systemName: "folder").frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Documents")
+                Text("App's Documents")
                 if let mountPoint = device.snapshot.documentsMountPoint {
                     Text((mountPoint as NSString).abbreviatingWithTildeInPath)
                         .font(.caption).foregroundStyle(.secondary)
@@ -226,12 +237,16 @@ struct ImageRow: View {
                     ProgressView(value: min(Double(image.usedBytes) / Double(maximum), 1))
                         .progressViewStyle(.linear)
                         .frame(maxWidth: 140)
-                    Text("\(bytes(image.usedBytes)) on device · up to \(bytes(maximum))")
+                    // Two short lines rather than one that gets cut off next to the buttons.
+                    Text("\(bytes(image.usedBytes)) on device")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Up to \(bytes(maximum))")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("\(bytes(image.usedBytes)) on device").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .layoutPriority(1)
             Spacer()
             if isAttached {
                 Button("Show") { device.showImage() }

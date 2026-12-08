@@ -25,6 +25,9 @@ final class DiskServerModel {
     private(set) var wifiAddress: String?
     private(set) var freeBytes: Int64?
     private(set) var totalBytes: Int64?
+    /// Space the Documents folder (everything shared, disk images included) takes on this device.
+    private(set) var usedBytes: Int64?
+    private var refreshingVolume = false
     private(set) var log: [LogLine] = []
 
     var isSharing = false {
@@ -226,11 +229,38 @@ final class DiskServerModel {
         }
     }
 
+    /// Measures free space and the Documents folder off the main thread: "available capacity
+    /// for important usage" can take seconds, and so can walking a big folder.
     private func refreshVolume() {
-        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]
-        let values = try? documentsURL.resourceValues(forKeys: keys)
-        freeBytes = values?.volumeAvailableCapacityForImportantUsage
-        totalBytes = values?.volumeTotalCapacity.map(Int64.init)
+        guard !refreshingVolume else { return }
+        refreshingVolume = true
+        let url = documentsURL
+        Task.detached(priority: .utility) { [weak self] in
+            let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]
+            let values = try? url.resourceValues(forKeys: keys)
+            let free = values?.volumeAvailableCapacityForImportantUsage
+            let total = values?.volumeTotalCapacity.map(Int64.init)
+            let used = Self.allocatedSize(of: url)
+            await MainActor.run {
+                guard let self else { return }
+                self.freeBytes = free
+                self.totalBytes = total
+                self.usedBytes = used
+                self.refreshingVolume = false
+            }
+        }
+    }
+
+    /// The space everything in `folder` takes on disk.
+    nonisolated private static func allocatedSize(of folder: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+        }
+        return total
     }
 
     private func refreshAddress() {

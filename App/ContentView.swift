@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Bindable var model: DiskServerModel
+    @State private var showingLog = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +32,9 @@ struct ContentView: View {
             }
             if let free = model.freeBytes, let total = model.totalBytes {
                 LabeledContent("Space available", value: "\(bytes(free)) of \(bytes(total))")
+            }
+            if let used = model.usedBytes {
+                LabeledContent("Used by MobileDisk", value: bytes(used))
             }
         } footer: {
             Text("Shares the app's Documents folder. Keep MobileDisk open in the foreground while your Mac uses the disk; the screen stays on while sharing.")
@@ -92,16 +96,20 @@ struct ContentView: View {
     }
 
     private var logSection: some View {
-        Section("Log") {
-            if model.log.isEmpty {
-                Text("Nothing yet.").foregroundStyle(.secondary)
-            }
-            ForEach(model.log.suffix(30).reversed()) { line in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(line.text).font(.footnote)
-                    Text(line.time.formatted(date: .omitted, time: .standard))
-                        .font(.caption2).foregroundStyle(.secondary)
+        Section {
+            DisclosureGroup(isExpanded: $showingLog) {
+                if model.log.isEmpty {
+                    Text("Nothing yet.").foregroundStyle(.secondary)
                 }
+                ForEach(model.log.suffix(30).reversed()) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.text).font(.footnote)
+                        Text(line.time.formatted(date: .omitted, time: .standard))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            } label: {
+                Text("Log")
             }
         }
     }

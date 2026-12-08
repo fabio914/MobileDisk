@@ -83,7 +83,7 @@ Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
 3. Connect the device with a cable (and trust the Mac if asked). It appears in the menu with its
    USB link speed. A locked iPhone doesn't use the cable for data; the menu notices (from the
    port's USB Power Delivery state) and asks you to unlock it.
-4. Choose **Mount** next to Documents to open the device's Documents folder in Finder (at
+4. Choose **Mount** next to App's Documents to open the device app's Documents folder in Finder (at
    `~/MobileDisk`), or create and attach a disk image (below).
 
 For **Wi-Fi**, turn on **Also share over Wi-Fi** in the device app. The device appears in the

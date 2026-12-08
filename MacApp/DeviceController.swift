@@ -15,6 +15,8 @@ final class DeviceController: Identifiable {
 
     let id: String
     let kind: Kind
+    /// For USB: usbmuxd's id for the device. It changes each time the device reconnects.
+    private(set) var usbDeviceID: Int?
     private(set) var connection: DeviceConnection?
 
     /// The app answered (open, with sharing on, and the access code accepted).
@@ -40,6 +42,7 @@ final class DeviceController: Identifiable {
     init(usb device: USBMux.Device) {
         id = "usb-" + device.udid
         kind = .usb(udid: device.udid)
+        usbDeviceID = device.id
         queue = DispatchQueue(label: "MobileDisk.device.\(device.udid)")
         connection = DeviceConnection(transport: .usb(device))
         snapshot.linkSpeed = connection?.snapshot.linkSpeed
@@ -229,7 +232,7 @@ final class DeviceController: Identifiable {
 
     func mountDocuments() {
         let mountPoint = DeviceController.documentsMountPoint(for: title)
-        perform("Mounting Documents…") { connection in
+        perform("Mounting the app's Documents…") { connection in
             try connection.mountDocuments(at: mountPoint)
             NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
             return nil
@@ -237,7 +240,7 @@ final class DeviceController: Identifiable {
     }
 
     func unmountDocuments() {
-        perform("Unmounting Documents…") { connection in
+        perform("Unmounting the app's Documents…") { connection in
             try connection.unmountDocuments()
             return nil
         }
