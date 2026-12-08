@@ -94,6 +94,8 @@ final class DiskImageManager {
         }
         do {
             try FileManager.default.removeItem(at: documentsURL.appendingPathComponent(image.name))
+            // Its AppleDouble companion, if macOS left one.
+            try? FileManager.default.removeItem(at: documentsURL.appendingPathComponent("._" + image.name))
             lastResult = "Deleted \(image.name)."
         } catch {
             lastResult = "Couldn't delete \(image.name): \(error.localizedDescription)"
@@ -126,7 +128,15 @@ final class DiskImageManager {
     nonisolated private static func measureImages(in folder: URL) -> [ImageInfo] {
         let manager = FileManager.default
         let names = (try? manager.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasSuffix(".sparsebundle") }.sorted().map { name in
+        // Only real image folders: macOS also leaves "._<name>" files (AppleDouble, holding
+        // extended attributes NFS can't store) next to them.
+        let imageNames = names.filter { name in
+            var isDirectory: ObjCBool = false
+            return name.hasSuffix(".sparsebundle") && !name.hasPrefix("._")
+                && manager.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isDirectory)
+                && isDirectory.boolValue
+        }
+        return imageNames.sorted().map { name in
             let url = folder.appendingPathComponent(name)
             var used: Int64 = 0
             let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey]

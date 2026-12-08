@@ -409,6 +409,8 @@ case "image":
         let client = NFSClient(socket: try USBMux.connect(deviceID: device.id, port: port))
         let root = try client.mount("/")
         try client.removeTree(in: root, name: name)
+        // Its AppleDouble companion, if macOS left one.
+        try? client.removeTree(in: root, name: "._" + name)
         log("Deleted \(name) from the device.")
     } catch {
         fail("\(error)")
