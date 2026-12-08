@@ -94,6 +94,74 @@ public final class NFSClient {
         }
     }
 
+    public struct Entry {
+        public let name: String
+        public let handle: [UInt8]
+        public let isDirectory: Bool
+        public let size: UInt64
+        /// Space it takes on the server's disk.
+        public let used: UInt64
+    }
+
+    /// The entries of a directory, with attributes (READDIRPLUS), in one pass.
+    public func listDetailed(_ directory: [UInt8]) throws -> [Entry] {
+        var entries: [Entry] = []
+        var cookie: UInt64 = 0
+        var verifier: UInt64 = 0
+        while true {
+            var reply = try nfs(.readdirplus) {
+                $0.opaque(directory); $0.u64(cookie); $0.u64(verifier); $0.u32(65536); $0.u32(1 << 20)
+            }
+            try check(&reply, "READDIRPLUS")
+            if try reply.bool() { _ = try reply.fixedOpaque(FileAttributes.encodedSize) }
+            verifier = try reply.u64()
+            while try reply.bool() {
+                _ = try reply.u64()
+                let name = try reply.string()
+                cookie = try reply.u64()
+                var isDirectory = false
+                var size: UInt64 = 0
+                var used: UInt64 = 0
+                if try reply.bool() {
+                    isDirectory = try reply.u32() == 2
+                    _ = try reply.fixedOpaque(16) // mode, nlink, uid, gid
+                    size = try reply.u64()
+                    used = try reply.u64()
+                    _ = try reply.fixedOpaque(FileAttributes.encodedSize - 36)
+                }
+                let handle = try reply.bool() ? try reply.opaque() : []
+                entries.append(Entry(name: name, handle: handle, isDirectory: isDirectory, size: size, used: used))
+            }
+            if try reply.bool() { return entries }
+        }
+    }
+
+    /// FSSTAT: total and available bytes.
+    public func fileSystemSpace(_ handle: [UInt8]) throws -> (total: UInt64, available: UInt64) {
+        var reply = try nfs(.fsstat) { $0.opaque(handle) }
+        try check(&reply, "FSSTAT")
+        if try reply.bool() { _ = try reply.fixedOpaque(FileAttributes.encodedSize) }
+        let total = try reply.u64()
+        _ = try reply.u64() // free
+        let available = try reply.u64()
+        return (total, available)
+    }
+
+    /// Reads a whole (small) file.
+    public func readFile(_ file: [UInt8], maxSize: Int = 1 << 20) throws -> [UInt8] {
+        var data: [UInt8] = []
+        while data.count < maxSize {
+            var reply = try nfs(.read) { $0.opaque(file); $0.u64(UInt64(data.count)); $0.u32(65536) }
+            try check(&reply, "READ")
+            if try reply.bool() { _ = try reply.fixedOpaque(FileAttributes.encodedSize) }
+            _ = try reply.u32()
+            let eof = try reply.bool()
+            data += try reply.opaque()
+            if eof { break }
+        }
+        return data
+    }
+
     /// Removes `name` from `directory`, with everything in it if it's a folder.
     public func removeTree(in directory: [UInt8], name: String) throws {
         let item = try lookup(in: directory, name: name)

@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 /// A client for usbmuxd, the Mac daemon that talks to iPhones and iPads over USB. It can open a
@@ -6,25 +7,25 @@ import Foundation
 ///
 /// Messages are a 16-byte little-endian header (length, version 1, type 8 = plist, tag) followed
 /// by an XML property list.
-enum USBMux {
-    static let socketPath = "/var/run/usbmuxd"
+public enum USBMux {
+    public static let socketPath = "/var/run/usbmuxd"
 
-    struct Device {
-        let id: Int
-        let udid: String
-        let connectionType: String
-        let productID: Int?
+    public struct Device: Sendable {
+        public let id: Int
+        public let udid: String
+        public let connectionType: String
+        public let productID: Int?
 
-        var isUSB: Bool { connectionType == "USB" }
+        public var isUSB: Bool { connectionType == "USB" }
     }
 
-    enum Failure: Error, CustomStringConvertible {
+    public enum Failure: Error, CustomStringConvertible {
         case socket(String)
         case protocolError(String)
         case connectRefused(port: UInt16)
         case result(Int)
 
-        var description: String {
+        public var description: String {
             switch self {
             case .socket(let message): return "usbmuxd: \(message)"
             case .protocolError(let message): return "usbmuxd protocol error: \(message)"
@@ -35,7 +36,7 @@ enum USBMux {
         }
     }
 
-    static func listDevices() throws -> [Device] {
+    public static func listDevices() throws -> [Device] {
         let fd = try openSocket()
         defer { close(fd) }
         try send(fd, ["MessageType": "ListDevices"], tag: 1)
@@ -56,7 +57,7 @@ enum USBMux {
     }
 
     /// Opens a connection to `port` on the device. The returned socket carries raw TCP data.
-    static func connect(deviceID: Int, port: UInt16) throws -> Int32 {
+    public static func connect(deviceID: Int, port: UInt16) throws -> Int32 {
         let fd = try openSocket()
         do {
             try send(fd, [
@@ -149,3 +150,4 @@ enum USBMux {
         }
     }
 }
+#endif

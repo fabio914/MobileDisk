@@ -1,37 +1,40 @@
 import Foundation
+import MobileDiskMac
 import NFSServer
 
 let usage = """
 mobiledisk: use the MobileDisk app on an iPhone, iPad or Vision Pro as a disk on this Mac.
+(The MobileDisk Mac app does the same from the menu bar.)
 
 Usage:
   mobiledisk devices
-      List iPhones and iPads that usbmuxd can see.
+      List iPhones and iPads that usbmuxd can see, with their USB link speed.
 
-  mobiledisk mount [--device <UDID>] [--at <folder>] [--no-open]
-      Mount over USB. Keep this running while you use the disk; Ctrl-C unmounts it.
+  mobiledisk mount [--at <folder>] [--no-open]
+      Mount the app's Documents folder (default: ~/MobileDisk) and keep it mounted until Ctrl-C.
 
-  mobiledisk mount --image [--size <size>] [--name <volume name>] [--image-file <x.sparsebundle>] ...
-      Disk-image mode: keep an APFS disk image (sparse bundle) on the device and attach it as a
-      removable disk in /Volumes. Much faster for many small files (projects, git), and it
-      behaves exactly like a local disk. The first run creates the image; --size sets its
-      maximum (such as 200g; default: the device's free space). Works with --wifi too.
+  mobiledisk mount --image [<name>] [--size <size>] [--compact-on-eject] [--no-open]
+      Attach a disk image stored on the device (default name: MobileDisk), creating it first if
+      needed (--size: its maximum, such as 200g; default: the device's free space). Much faster
+      for many small files, and it behaves exactly like a local disk.
 
-  mobiledisk mount --wifi --code <code> [--host <address>] [--port <port>] [--at <folder>] [--no-open]
-      Mount over Wi-Fi. Without --host, finds the app with Bonjour. The code is shown in the app.
+  Both mount over USB by default. For Wi-Fi add: --wifi --code <code> [--host <address>] [--port <port>]
 
-  mobiledisk check [--device <UDID>] [--mb <size>]
-      Talk NFS straight to the app over USB (no mount): create a folder and a file, write and
-      read back <size> MB (default 256) with timings, then clean up.
+  mobiledisk browse
+      Watch for devices sharing over Wi-Fi.
 
-  mobiledisk image delete <name.sparsebundle>
-      Delete a disk image from the device over USB. Eject it first.
+  mobiledisk images [--wifi …]
+      List the disk images on the device.
+
+  mobiledisk image create <name> [--size <size>] | compact <name> | delete <name>  [--wifi …]
+      Manage disk images. Compact gives space freed on an image back to the device.
+
+  mobiledisk check [--mb <size>] [--via <local port>]
+      Talk NFS straight to the app over USB (no mount): write and read back <size> MB (default
+      256) with timings, and time small operations.
 
   mobiledisk serve <folder> [--port <port>] [--remote --code <code>]
       Run the server on this Mac and export <folder>, for testing without a device.
-
-The default mount point is ~/MobileDisk. In disk-image mode the share is mounted, hidden, at
-~/.mobiledisk/share and the disk appears in /Volumes.
 """
 
 var arguments = Array(CommandLine.arguments.dropFirst())
@@ -60,6 +63,46 @@ func log(_ message: String) {
     fflush(stdout)
 }
 
+/// The device to talk to: USB by default, Wi-Fi with --wifi --code.
+func connectToDevice() -> DeviceConnection {
+    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+    let transport: DeviceConnection.Transport
+    if flag("--wifi") {
+        guard let code = option("--code") else { fail("--wifi needs --code (shown in the app)") }
+        if let host = option("--host") {
+            transport = .wifi(name: host, host: host, port: port, accessCode: code)
+        } else {
+            log("Looking for MobileDisk on the network…")
+            guard let service = WiFiDiscovery.find().first else {
+                fail("no MobileDisk found over Wi-Fi. Is the app open with Wi-Fi sharing on, on the same network?")
+            }
+            log("Found \"\(service.name)\" at \(service.host):\(service.port)")
+            transport = .wifi(name: service.name, host: service.host, port: service.port, accessCode: code)
+        }
+    } else {
+        let wanted = option("--device")
+        let devices: [USBMux.Device]
+        do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
+        guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
+            fail(wanted == nil ? "no device connected over USB. Connect it with a cable and trust this Mac."
+                               : "device \(wanted!) is not connected over USB")
+        }
+        transport = .usb(device)
+    }
+    let connection = DeviceConnection(transport: transport, port: port)
+    connection.log = log
+    do { try connection.checkReachable() } catch { fail("\(error)") }
+    if case .usb(let device) = transport, let speed = USBLink.speed(udid: device.udid) {
+        log("USB link: \(MobileDiskControl.describe(linkSpeed: speed))")
+        if let advice = USBLink.advice(for: speed) { log(advice) }
+    }
+    return connection
+}
+
+func bytes(_ count: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+}
+
 guard let command = arguments.first else {
     print(usage)
     exit(0)
@@ -71,6 +114,9 @@ case "devices":
     do {
         let devices = try USBMux.listDevices()
         if devices.isEmpty { print("No devices.") }
+        if !devices.contains(where: \.isUSB), USBLink.appleDeviceWithoutData() {
+            print("An iPhone or iPad is plugged in but isn't using the cable for data. Unlock it (and trust this Mac).")
+        }
         for device in devices {
             let speed = device.isUSB ? USBLink.speed(udid: device.udid).map { "  " + MobileDiskControl.describe(linkSpeed: $0) } ?? "" : ""
             print("\(device.udid)  \(device.connectionType)\(speed)  (usbmux id \(device.id))")
@@ -80,255 +126,118 @@ case "devices":
     }
 
 case "mount":
-    let wifi = flag("--wifi")
-    let noOpen = flag("--no-open")
     let imageMode = flag("--image")
-    let imageSize = option("--size")
-    let volumeName = option("--name") ?? "MobileDisk"
-    let imageFile = option("--image-file") ?? DiskImage.defaultName
-    let explicitMountPoint = option("--at")
-    // In disk-image mode the share only holds the image, so it's mounted out of sight.
-    let mountPoint = (explicitMountPoint ?? (imageMode ? "~/.mobiledisk/share" : "~/MobileDisk")).expandingTildeInPath
-    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
-
-    if Mounter.isMounted(mountPoint) { fail("something is already mounted at \(mountPoint)") }
-
-    var usbDevice: USBMux.Device?
-    let host: String
-    let localPort: UInt16
-    let exportPath: String
-    var accessCode: String?
-
-    if wifi {
-        guard let code = option("--code") else { fail("--wifi needs --code (shown in the app)") }
-        accessCode = code
-        exportPath = "/" + code
-        if let explicitHost = option("--host") {
-            host = explicitHost
-            localPort = port
-        } else {
-            log("Looking for MobileDisk on the network…")
-            let services = WiFiDiscovery.find()
-            guard let service = services.first else {
-                fail("no MobileDisk found over Wi-Fi. Is the app open with Wi-Fi sharing on, on the same network?")
-            }
-            log("Found \"\(service.name)\" at \(service.host):\(service.port)")
-            host = service.host
-            localPort = service.port
-        }
-    } else {
-        let wanted = option("--device")
-        let devices: [USBMux.Device]
-        do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
-        guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
-            fail(wanted == nil ? "no device connected over USB. Connect it with a cable and trust this Mac."
-                               : "device \(wanted!) is not connected over USB")
-        }
-        usbDevice = device
-        // Check that the app is listening before involving the NFS client.
-        do {
-            let probe = try USBMux.connect(deviceID: device.id, port: port)
-            close(probe)
-        } catch {
-            fail("\(error)")
-        }
-        let forwarder = PortForwarder(deviceID: device.id, devicePort: port)
-        forwarder.log = log
-        do { try forwarder.start() } catch { fail("can't start the USB forwarder: \(error)") }
-        log("USB: device \(device.udid), port \(port) forwarded to 127.0.0.1:\(forwarder.localPort)")
-        if let speed = USBLink.speed(udid: device.udid) {
-            log("USB link: \(MobileDiskControl.describe(linkSpeed: speed))")
-            if let advice = USBLink.advice(for: speed) { log(advice) }
-        }
-        host = "127.0.0.1"
-        localPort = forwarder.localPort
-        exportPath = "/"
-        Forwarders.keep(forwarder)
-    }
-
-    // The control channel to the app: link speed and disk image status one way, settings and
-    // requests the other.
-    let control = ControlSession(
-        status: .init(connection: wifi ? "wifi" : "usb",
-                      linkSpeed: usbDevice.flatMap { USBLink.speed(udid: $0.udid) },
-                      mode: imageMode ? .image : .share, accessCode: accessCode)
-    ) { [usbDevice] in
-        if let usbDevice { return try USBMux.connect(deviceID: usbDevice.id, port: port) }
-        return try TCPConnection.open(host: host, port: localPort)
-    }
-    control.exchange()
+    let noOpen = flag("--no-open")
+    let compactOnEject = flag("--compact-on-eject")
+    let size = option("--size")
+    let mountPoint = (option("--at") ?? "~/MobileDisk").expandingTildeInPath
+    let connection = connectToDevice()
+    connection.compactOnEject = compactOnEject
+    let imageName = arguments.first ?? "MobileDisk"
 
     do {
-        try Mounter.mount(host: host, port: localPort, exportPath: exportPath, at: mountPoint, browse: !imageMode)
+        if imageMode {
+            let fileName = DiskImage.fileName(for: imageName)
+            if try !connection.listImages().contains(where: { $0.fileName == fileName }) {
+                try connection.createImage(named: imageName, size: size ?? "\(defaultImageSizeGB(connection))g")
+            }
+            let attached = try connection.attachImage(fileName)
+            log("Press Ctrl-C to eject.")
+            if !noOpen { Mounter.run("/usr/bin/open", [attached.mountPoint]) }
+        } else {
+            try connection.mountDocuments(at: mountPoint)
+            log("Press Ctrl-C to unmount.")
+            if !noOpen { Mounter.run("/usr/bin/open", [mountPoint]) }
+        }
     } catch {
+        connection.disconnect(force: false)
         fail("\(error)")
-    }
-
-    // Serializes eject, compact and attach between the monitor loop and Ctrl-C.
-    let operations = NSRecursiveLock()
-    var image: DiskImage.Attached?
-
-    func imagePath(_ name: String) -> String { mountPoint + "/" + name }
-
-    func attachImage() throws {
-        image = try DiskImage.attach(imagePath(imageFile))
-        control.status.attachedImage = imageFile
-    }
-
-    func compact(_ name: String) -> String {
-        log("Compacting \(name)…")
-        control.status.activity = "Compacting \(name)…"
-        control.exchange()
-        let result = DiskImage.compact(imagePath(name))
-        control.status.activity = nil
-        let message = result.ok ? "Compacted. \(result.summary)" : "Compacting failed: \(result.summary)"
-        log(message)
-        return message
-    }
-
-    if imageMode {
-        log("Share mounted at \(mountPoint).")
-        do {
-            if !FileManager.default.fileExists(atPath: imagePath(imageFile)) {
-                let size = imageSize ?? control.appState?.newImageSizeGB.map { "\($0)g" }
-                    ?? DiskImage.defaultSize(forShareAt: mountPoint)
-                log("Creating \(imageFile) on the device (up to \(size); it grows as you fill it)…")
-                try DiskImage.create(at: imagePath(imageFile), size: size, volumeName: volumeName)
-            }
-            log("Attaching the disk image…")
-            try attachImage()
-        } catch {
-            _ = Mounter.unmount(mountPoint)
-            fail("\(error)")
-        }
-        log("Disk attached at \(image!.mountPoint) (\(image!.device)). Press Ctrl-C to eject.")
-        if !noOpen { Mounter.run("/usr/bin/open", [image!.mountPoint]) }
-    } else {
-        log("Mounted at \(mountPoint). Press Ctrl-C to unmount.")
-        if !noOpen { Mounter.run("/usr/bin/open", [mountPoint]) }
-    }
-    control.exchange()
-
-    /// Unmounts and exits. Returns only if the disk is busy and couldn't be ejected.
-    func finish(_ reason: String, force: Bool) {
-        operations.lock()
-        defer { operations.unlock() }
-        log(reason)
-        if force {
-            // The device is gone: drop the share first so the image's pending I/O fails instead
-            // of waiting forever, then drop the image.
-            if Mounter.isMounted(mountPoint) { _ = Mounter.unmount(mountPoint, force: true) }
-            if let image { DiskImage.detach(image.device, force: true) }
-            log("Force-unmounted. Data the Mac hadn't written yet may be lost.")
-            exit(1)
-        }
-        // Normal order: eject the image (which writes out everything), then the share.
-        if let attached = image {
-            if DiskImage.isAttached(attached) {
-                if DiskImage.detach(attached.device, force: false) {
-                    log("Ejected \(attached.mountPoint).")
-                } else {
-                    log("Couldn't eject \(attached.mountPoint): something is still using it. Close it and press Ctrl-C again, or eject it in Finder.")
-                    return
-                }
-            }
-            image = nil
-            control.status.attachedImage = nil
-            if control.exchange()?.compactOnEject ?? control.appState?.compactOnEject ?? false,
-               Mounter.isMounted(mountPoint) {
-                _ = compact(imageFile)
-            }
-        }
-        control.exchange()
-        if Mounter.isMounted(mountPoint) {
-            if Mounter.unmount(mountPoint) || Mounter.unmount(mountPoint, force: true) {
-                log("Unmounted.")
-            } else {
-                log("Couldn't unmount \(mountPoint); something may still be using it. Try: diskutil unmount force \(mountPoint)")
-            }
-        }
-        exit(0)
-    }
-
-    /// Carries out a request from the app.
-    func handle(_ request: MobileDiskControl.Request) {
-        operations.lock()
-        defer { operations.unlock() }
-        switch request.kind {
-        case .compact:
-            guard request.image.hasSuffix(".sparsebundle"), !request.image.contains("/") else {
-                control.complete(request, result: "Not a disk image name.")
-                return
-            }
-            let reattach = image != nil && request.image == imageFile
-            if reattach, let attached = image {
-                log("The app asked to compact the disk image: ejecting it first.")
-                guard DiskImage.detach(attached.device, force: false) else {
-                    log("Couldn't eject it: something is using the disk.")
-                    control.complete(request, result: "Couldn't eject the disk on the Mac: something is using it. Close files on it and try again.")
-                    return
-                }
-                image = nil
-                control.status.attachedImage = nil
-            }
-            var result = compact(request.image)
-            if reattach {
-                do {
-                    try attachImage()
-                    log("Disk attached again at \(image!.mountPoint).")
-                } catch {
-                    log("Couldn't attach the disk again: \(error)")
-                    result += " Couldn't attach it again on the Mac: \(error)"
-                }
-            }
-            control.complete(request, result: result)
-        }
-    }
-
-    func monitor() -> Never {
-        var lastSpeed = control.status.linkSpeed
-        while true {
-            Thread.sleep(forTimeInterval: 2)
-            operations.lock()
-            if let attached = image, !DiskImage.isAttached(attached) {
-                operations.unlock()
-                finish("The disk was ejected; unmounting the share.", force: false)
-                continue
-            }
-            if !Mounter.isMounted(mountPoint) {
-                if let image { DiskImage.detach(image.device, force: true) }
-                log("The share was unmounted (ejected in Finder?).")
-                exit(0)
-            }
-            operations.unlock()
-            if let usbDevice {
-                let stillThere = (try? USBMux.listDevices().contains { $0.id == usbDevice.id }) ?? true
-                if !stillThere {
-                    finish("The device was disconnected; force-unmounting so the Mac doesn't hang.", force: true)
-                }
-                let speed = USBLink.speed(udid: usbDevice.udid)
-                if speed != lastSpeed, let speed {
-                    log("USB link is now \(MobileDiskControl.describe(linkSpeed: speed))")
-                    if let advice = USBLink.advice(for: speed) { log(advice) }
-                }
-                lastSpeed = speed
-                control.status.linkSpeed = speed
-            }
-            control.exchange()
-            if let request = control.takeNewRequest() { handle(request) }
-        }
     }
 
     signal(SIGINT, SIG_IGN)
     signal(SIGTERM, SIG_IGN)
-    let signalQueue = DispatchQueue(label: "signals")
     let sources = [SIGINT, SIGTERM].map { number in
-        let source = DispatchSource.makeSignalSource(signal: number, queue: signalQueue)
-        source.setEventHandler { finish("Unmounting…", force: false) }
+        let source = DispatchSource.makeSignalSource(signal: number, queue: DispatchQueue(label: "signals"))
+        source.setEventHandler {
+            log("Ejecting…")
+            do {
+                try connection.disconnectOrThrow()
+                log("Done.")
+                exit(0)
+            } catch {
+                log("\(error) Close it and press Ctrl-C again.")
+            }
+        }
         source.resume()
         return source
     }
-    withExtendedLifetime(sources) { monitor() }
+    withExtendedLifetime(sources) {
+        while true {
+            Thread.sleep(forTimeInterval: 2)
+            for event in connection.tick() {
+                switch event {
+                case .deviceGone:
+                    log("The device was disconnected; force-unmounted so the Mac doesn't hang.")
+                    exit(1)
+                case .documentsUnmounted, .imageEjected:
+                    connection.disconnect(force: false)
+                    log("Done.")
+                    exit(0)
+                case .linkSpeedChanged(let speed):
+                    if let speed {
+                        log("USB link is now \(MobileDiskControl.describe(linkSpeed: speed))")
+                        if let advice = USBLink.advice(for: speed) { log(advice) }
+                    }
+                }
+            }
+        }
+    }
+
+case "browse":
+    // The live Wi-Fi discovery the Mac app uses.
+    let browser = WiFiBrowser()
+    browser.onChange = { services in
+        log(services.isEmpty ? "No devices sharing over Wi-Fi." : services.map { "\($0.name) at \($0.host):\($0.port)" }.joined(separator: ", "))
+    }
+    browser.start()
+    log("Looking for MobileDisk over Wi-Fi (Ctrl-C to stop)…")
+    let seconds = option("--seconds").flatMap(Double.init)
+    if let seconds { DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) } }
+    dispatchMain()
+
+case "images":
+    let connection = connectToDevice()
+    do {
+        let images = try connection.listImages()
+        if images.isEmpty { print("No disk images.") }
+        for image in images {
+            let maximum = image.maximumBytes.map { " of up to \(bytes($0))" } ?? ""
+            print("\(image.name): uses \(bytes(image.usedBytes)) on the device\(maximum)")
+        }
+    } catch {
+        fail("\(error)")
+    }
+
+case "image":
+    guard arguments.count >= 2, ["create", "compact", "delete"].contains(arguments[0]) else {
+        fail("usage: mobiledisk image create|compact|delete <name>")
+    }
+    let action = arguments[0]
+    let name = arguments[1]
+    let size = option("--size")
+    let connection = connectToDevice()
+    do {
+        switch action {
+        case "create":
+            try connection.createImage(named: name, size: size ?? "\(defaultImageSizeGB(connection))g")
+        case "compact":
+            try connection.compactImage(DiskImage.fileName(for: name))
+        default:
+            try connection.deleteImage(DiskImage.fileName(for: name))
+        }
+    } catch {
+        fail("\(error)")
+    }
 
 case "check":
     let megabytes = option("--mb").flatMap(Int.init) ?? 256
@@ -397,25 +306,6 @@ case "check":
         fail("\(error)")
     }
 
-case "image":
-    guard arguments.first == "delete", arguments.count >= 2 else {
-        fail("usage: mobiledisk image delete <name.sparsebundle>")
-    }
-    let name = arguments[1]
-    guard name.hasSuffix(".sparsebundle"), !name.contains("/") else { fail("give the image's file name, such as MobileDisk.sparsebundle") }
-    let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
-    do {
-        guard let device = try USBMux.listDevices().first(where: \.isUSB) else { fail("no device connected over USB") }
-        let client = NFSClient(socket: try USBMux.connect(deviceID: device.id, port: port))
-        let root = try client.mount("/")
-        try client.removeTree(in: root, name: name)
-        // Its AppleDouble companion, if macOS left one.
-        try? client.removeTree(in: root, name: "._" + name)
-        log("Deleted \(name) from the device.")
-    } catch {
-        fail("\(error)")
-    }
-
 case "serve":
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
     let remote = flag("--remote")
@@ -457,34 +347,15 @@ case "serve":
     timer.resume()
     dispatchMain()
 
+
 default:
     print(usage)
     exit(1)
 }
 
-enum TCPConnection {
-    /// A connected TCP socket to an IPv4 address.
-    static func open(host: String, port: UInt16) throws -> Int32 {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr(host)
-        address.sin_port = port.bigEndian
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        guard result == 0 else {
-            close(fd)
-            throw Mounter.Failure(description: "can't connect to \(host):\(port)")
-        }
-        return fd
-    }
-}
-
-enum Forwarders {
-    static var all: [PortForwarder] = []
-    static func keep(_ forwarder: PortForwarder) { all.append(forwarder) }
+/// The device's free space in whole gigabytes, the default maximum size for a new image.
+func defaultImageSizeGB(_ connection: DeviceConnection) -> UInt64 {
+    max(connection.freeBytes / 1_000_000_000, 1)
 }
 
 extension String {

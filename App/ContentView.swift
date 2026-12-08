@@ -10,7 +10,6 @@ struct ContentView: View {
                 diskSection
                 usbSection
                 wifiSection
-                DiskImageSection(images: model.images, freeBytes: model.freeBytes)
                 if model.isSharing { activitySection }
                 logSection
             }
@@ -30,7 +29,6 @@ struct ContentView: View {
                 Text(statusText)
                     .foregroundStyle(.secondary)
             }
-            MacConnectionRow(images: model.images)
             if let free = model.freeBytes, let total = model.totalBytes {
                 LabeledContent("Space available", value: "\(bytes(free)) of \(bytes(total))")
             }
@@ -40,10 +38,15 @@ struct ContentView: View {
     }
 
     private var usbSection: some View {
-        Section("Over USB") {
-            Text("Connect this device to your Mac with a cable, then run:")
-            command("mobiledisk mount")
-            command("mobiledisk mount --image")
+        Section {
+            MacConnectionRow(mac: model.mac, connection: "usb")
+            if !model.mac.isConnected(over: "usb") {
+                Text("Open MobileDisk on your Mac, then connect this \(UIDevice.current.localizedModel) with a cable.")
+            }
+        } header: {
+            Text("Over USB")
+        } footer: {
+            Text("From the MobileDisk menu on your Mac you can mount the Documents folder, or create and attach disk images, which are much faster for projects with many small files.")
         }
     }
 
@@ -51,6 +54,7 @@ struct ContentView: View {
         Section {
             Toggle("Also share over Wi-Fi", isOn: $model.allowWiFi)
             if model.allowWiFi {
+                MacConnectionRow(mac: model.mac, connection: "wifi")
                 LabeledContent("Access code") {
                     HStack {
                         Text(model.accessCode).font(.body.monospaced()).textSelection(.enabled)
@@ -64,7 +68,9 @@ struct ContentView: View {
                     }
                 }
                 LabeledContent("Address", value: model.wifiAddress.map { "\($0):\(NFSServer.defaultPort)" } ?? "Not on Wi-Fi")
-                command("mobiledisk mount --wifi --code \(model.accessCode)")
+                if !model.mac.isConnected(over: "wifi") {
+                    Text("In MobileDisk on your Mac, choose \(UIDevice.current.name) and enter this access code.")
+                }
             }
         } header: {
             Text("Over Wi-Fi")
@@ -101,22 +107,6 @@ struct ContentView: View {
     }
 
     // MARK: - Helpers
-
-    private func command(_ text: String) -> some View {
-        HStack {
-            Text(text)
-                .font(.callout.monospaced())
-                .textSelection(.enabled)
-            Spacer()
-            Button {
-                UIPasteboard.general.string = text
-            } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Copy command")
-        }
-    }
 
     private var statusColor: Color {
         switch model.status {

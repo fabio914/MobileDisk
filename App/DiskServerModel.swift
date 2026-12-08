@@ -51,7 +51,7 @@ final class DiskServerModel {
     }
 
     let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    let images: DiskImageManager
+    let mac = MacLink()
 
     private var server: NFSServer?
     private var timer: Timer?
@@ -61,7 +61,6 @@ final class DiskServerModel {
     private var isInForeground = true
 
     init() {
-        images = DiskImageManager(documentsURL: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
         if let saved = UserDefaults.standard.string(forKey: "accessCode"), !saved.isEmpty {
             accessCode = saved
         } else {
@@ -116,12 +115,12 @@ final class DiskServerModel {
         server.logHandler = { [weak self] message in
             Task { @MainActor in self?.appendLog(message) }
         }
-        // The Mac tool reports its status (link speed, disk image) and picks up the app's
-        // disk-image settings and requests.
-        let store = images.store
+        // The Mac app reports its status (link speed, what's mounted) and learns this
+        // device's name.
+        let appState = MobileDiskControl.AppState(deviceName: UIDevice.current.name)
         server.controlHandler = { [weak self] status in
-            Task { @MainActor in self?.images.macReported(status) }
-            return store.state
+            Task { @MainActor in self?.mac.reported(status) }
+            return appState
         }
         return server
     }
@@ -224,7 +223,6 @@ final class DiskServerModel {
         if samplesSinceVolumeRefresh >= 5 {
             samplesSinceVolumeRefresh = 0
             refreshVolume()
-            images.refreshImages()
         }
     }
 

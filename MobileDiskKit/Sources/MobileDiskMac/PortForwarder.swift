@@ -1,21 +1,22 @@
+#if os(macOS)
 import Foundation
 
 /// Listens on a local TCP port on the Mac and forwards each connection to a port on the device,
 /// over USB through usbmuxd. The Mac's NFS client then mounts 127.0.0.1:<local port>.
-final class PortForwarder {
-    let deviceID: Int
-    let devicePort: UInt16
-    private(set) var localPort: UInt16 = 0
-    var log: (String) -> Void = { print($0) }
+public final class PortForwarder {
+    public let deviceID: Int
+    public let devicePort: UInt16
+    public private(set) var localPort: UInt16 = 0
+    public var log: (String) -> Void = { print($0) }
 
     private var listenFD: Int32 = -1
 
-    init(deviceID: Int, devicePort: UInt16) {
+    public init(deviceID: Int, devicePort: UInt16) {
         self.deviceID = deviceID
         self.devicePort = devicePort
     }
 
-    func start() throws {
+    public func start() throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw posixError("socket") }
         var yes: Int32 = 1
@@ -42,9 +43,20 @@ final class PortForwarder {
         Thread.detachNewThread { [self] in acceptLoop() }
     }
 
+    /// Stops accepting connections. Connections already open carry on until they close.
+    public func stop() {
+        guard listenFD >= 0 else { return }
+        let fd = listenFD
+        listenFD = -1
+        shutdown(fd, SHUT_RDWR)
+        close(fd)
+    }
+
     private func acceptLoop() {
         while true {
-            let client = accept(listenFD, nil, nil)
+            let fd = listenFD
+            guard fd >= 0 else { return }
+            let client = accept(fd, nil, nil)
             if client < 0 {
                 if errno == EINTR { continue }
                 return
@@ -115,3 +127,4 @@ private final class SocketPair {
         }
     }
 }
+#endif

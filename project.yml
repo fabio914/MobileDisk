@@ -3,6 +3,7 @@ options:
   deploymentTarget:
     iOS: "18.0"
     visionOS: "2.0"
+    macOS: "14.0"
   createIntermediateGroups: true
 # Per-developer values (bundle ID, team) come from Config/Secrets.xcconfig,
 # included by Config/App.xcconfig. See Config/Secrets.example.xcconfig.
@@ -56,7 +57,45 @@ targets:
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2,7"
+  MobileDiskMac:
+    type: application
+    platform: macOS
+    sources:
+      - MacApp
+    dependencies:
+      - package: MobileDiskKit
+        product: MobileDiskMac
+      - package: MobileDiskKit
+        product: NFSServer
+    info:
+      path: MacApp/Info.plist
+      properties:
+        CFBundleDisplayName: MobileDisk
+        CFBundleName: MobileDisk
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.utilities
+        # A menu bar app: no Dock icon.
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: MobileDisk finds iPhones and iPads sharing their disk over Wi-Fi.
+        NSBonjourServices:
+          - _mobiledisk._tcp
+    settings:
+      base:
+        PRODUCT_NAME: MobileDisk
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER).mac
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+        # Not sandboxed: it talks to usbmuxd and runs mount_nfs, diskutil and hdiutil.
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
 schemes:
+  MobileDiskMac:
+    build:
+      targets:
+        MobileDiskMac: all
+    run:
+      config: Release
   MobileDisk:
     build:
       targets:

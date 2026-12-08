@@ -1,14 +1,16 @@
+#if os(macOS)
 import Foundation
 import Network
 
 /// Mounts and unmounts the disk with the Mac's built-in NFS client.
-enum Mounter {
-    struct Failure: Error, CustomStringConvertible {
-        let description: String
+public enum Mounter {
+    public struct Failure: Error, CustomStringConvertible {
+        public let description: String
+        public init(description: String) { self.description = description }
     }
 
     /// `browse: false` hides the mount from Finder (used when it only holds the disk image).
-    static func mount(host: String, port: UInt16, exportPath: String, at mountPoint: String, browse: Bool = true) throws {
+    public static func mount(host: String, port: UInt16, exportPath: String, at mountPoint: String, browse: Bool = true) throws {
         try FileManager.default.createDirectory(atPath: mountPoint, withIntermediateDirectories: true)
         let options = ([
             "vers=3", "tcp", "port=\(port)", "mountport=\(port)",
@@ -25,18 +27,18 @@ enum Mounter {
     }
 
     /// Unmounts with diskutil, which (unlike umount) works for the user who mounted it.
-    static func unmount(_ mountPoint: String, force: Bool = false) -> Bool {
+    public static func unmount(_ mountPoint: String, force: Bool = false) -> Bool {
         run("/usr/sbin/diskutil", ["unmount"] + (force ? ["force"] : []) + [mountPoint]).status == 0
     }
 
     /// Whether an NFS file system is mounted exactly at `mountPoint`.
-    static func isMounted(_ mountPoint: String) -> Bool {
+    public static func isMounted(_ mountPoint: String) -> Bool {
         mountedFileSystemType(at: mountPoint) == "nfs"
     }
 
     /// The type of the file system mounted exactly at `mountPoint` ("nfs", "apfs"…), or nil if
     /// nothing is mounted there.
-    static func mountedFileSystemType(at mountPoint: String) -> String? {
+    public static func mountedFileSystemType(at mountPoint: String) -> String? {
         var fs = statfs()
         guard statfs(mountPoint, &fs) == 0 else { return nil }
         let onName = withUnsafeBytes(of: fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
@@ -46,7 +48,7 @@ enum Mounter {
     }
 
     @discardableResult
-    static func run(_ executable: String, _ arguments: [String]) -> (status: Int32, output: String) {
+    public static func run(_ executable: String, _ arguments: [String]) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -65,15 +67,21 @@ enum Mounter {
 }
 
 /// Finds MobileDisk apps on the local network (Wi-Fi) with Bonjour.
-enum WiFiDiscovery {
-    struct Service {
-        let name: String
-        let host: String
-        let port: UInt16
+public enum WiFiDiscovery {
+    public struct Service: Sendable, Equatable {
+        public let name: String
+        public let host: String
+        public let port: UInt16
+
+        public init(name: String, host: String, port: UInt16) {
+            self.name = name
+            self.host = host
+            self.port = port
+        }
     }
 
     /// Browses for `timeout` seconds and resolves each service to an IPv4 address and port.
-    static func find(timeout: TimeInterval = 3) -> [Service] {
+    public static func find(timeout: TimeInterval = 3) -> [Service] {
         let queue = DispatchQueue(label: "discovery")
         let parameters = NWParameters()
         parameters.includePeerToPeer = false
@@ -117,3 +125,4 @@ enum WiFiDiscovery {
         return services
     }
 }
+#endif

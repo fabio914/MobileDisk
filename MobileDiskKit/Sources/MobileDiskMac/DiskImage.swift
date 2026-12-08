@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 /// The optional disk-image mode: an APFS sparse bundle stored on the device's share, attached on
@@ -7,23 +8,23 @@ import Foundation
 /// 8 MB band files cross the link. Small-file work (Xcode, git, node_modules) stays fast, and
 /// extended attributes, Spotlight and file watching behave as on a local disk. On the device,
 /// the image is a folder of band files, not individual files.
-enum DiskImage {
-    static let defaultName = "MobileDisk.sparsebundle"
+public enum DiskImage {
+    public static let defaultName = "MobileDisk.sparsebundle"
 
-    struct Attached {
+    public struct Attached: Sendable, Equatable {
         /// The whole-disk device, such as /dev/disk8.
-        let device: String
+        public let device: String
         /// Where the volume is mounted, such as /Volumes/MobileDisk.
-        let mountPoint: String
+        public let mountPoint: String
     }
 
-    struct Failure: Error, CustomStringConvertible {
-        let description: String
+    public struct Failure: Error, CustomStringConvertible {
+        public let description: String
     }
 
     /// Creates an empty APFS sparse bundle. `size` is its maximum size, in hdiutil's format
     /// (such as "200g"); it only takes space on the device as it fills.
-    static func create(at path: String, size: String, volumeName: String) throws {
+    public static func create(at path: String, size: String, volumeName: String) throws {
         let result = Mounter.run("/usr/bin/hdiutil", [
             "create", "-type", "SPARSEBUNDLE", "-fs", "APFS", "-size", size,
             "-volname", volumeName, path,
@@ -33,7 +34,7 @@ enum DiskImage {
         }
     }
 
-    static func attach(_ path: String) throws -> Attached {
+    public static func attach(_ path: String) throws -> Attached {
         // -noverify: checksumming the whole image over the link would take a long time.
         let result = Mounter.run("/usr/bin/hdiutil", ["attach", "-plist", "-noverify", path])
         guard result.status == 0,
@@ -52,20 +53,21 @@ enum DiskImage {
     }
 
     @discardableResult
-    static func detach(_ device: String, force: Bool) -> Bool {
+    public static func detach(_ device: String, force: Bool) -> Bool {
         Mounter.run("/usr/bin/hdiutil", ["detach", device] + (force ? ["-force"] : [])).status == 0
     }
 
     /// Whether the image's volume is still mounted where it was.
-    static func isAttached(_ attached: Attached) -> Bool {
+    public static func isAttached(_ attached: Attached) -> Bool {
         Mounter.mountedFileSystemType(at: attached.mountPoint) != nil
     }
 
     /// A default maximum size: what's free on the device now, rounded down to whole gigabytes.
-    static func defaultSize(forShareAt path: String) -> String {
+    public static func defaultSize(forShareAt path: String) -> String {
         var fs = statfs()
         guard statfs(path, &fs) == 0 else { return "100g" }
         let available = UInt64(fs.f_bavail) * UInt64(fs.f_bsize)
         return "\(max(available / 1_000_000_000, 1))g"
     }
 }
+#endif

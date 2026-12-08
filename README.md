@@ -1,44 +1,57 @@
 # MobileDisk
 
 Use an iPhone, iPad or Apple Vision Pro as extra disk space for a Mac. The app shares its
-Documents folder, and a small Mac tool mounts it in Finder, over a **USB cable** (preferred) or
-**Wi-Fi**.
+Documents folder, and the MobileDisk Mac app (a menu bar app) mounts it in Finder, over a **USB
+cable** (preferred) or **Wi-Fi**. The Mac app can also keep **disk images** on the device: real
+APFS volumes, much faster for projects with many small files.
 
-Status: **prototype**. The protocol is unit-tested and a real mount works on a Mac with a
-server running locally. It hasn't run on a device yet.
+Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
 
 ## How it works
 
-- **The app** runs an NFSv3 server (written in Swift, in `MobileDiskKit/Sources/NFSServer`)
-  that exports its Documents folder. NFS and its MOUNT protocol share one port, 49049.
-- **Over USB**, the Mac reaches the app through `usbmuxd`, the same channel Xcode uses. The
-  `mobiledisk` tool opens a local port on the Mac, forwards it to port 49049 on the device over
-  the cable, and mounts `127.0.0.1` with the Mac's built-in NFS client. iOS doesn't let apps act
-  as a USB drive, so the disk is a network volume carried over the cable.
-- **Over Wi-Fi** (off by default), the app also listens on the network, advertises itself with
-  Bonjour (`_mobiledisk._tcp`), and only accepts mounts of `/<access code>`. The code is shown
-  in the app.
+- **The device app** runs an NFSv3 server (written in Swift, in
+  `MobileDiskKit/Sources/NFSServer`) that exports its Documents folder. NFS and its MOUNT
+  protocol share one port, 49049.
+- **The Mac app** (`MacApp/`, built on `MobileDiskKit/Sources/MobileDiskMac`) finds devices,
+  mounts their Documents folder with the Mac's built-in NFS client, and creates, attaches,
+  compacts and deletes disk images on them.
+- **Over USB**, the Mac reaches the device through `usbmuxd`, the same channel Xcode uses. The Mac
+  app opens a local port, forwards it to port 49049 on the device over the cable, and mounts
+  `127.0.0.1`. iOS doesn't let apps act as a USB drive, so the disk is a network volume carried
+  over the cable.
+- **Over Wi-Fi** (off by default), the device app also listens on the network, advertises itself
+  with Bonjour (`_mobiledisk._tcp`), and only accepts mounts of `/<access code>`. The code is
+  shown in the app; the Mac app asks for it once and keeps it in the Keychain.
 - **File handles** are an 8-byte secret chosen at launch plus the file's inode number. A client
   can only get one by mounting. Handles survive the app being suspended and resumed, but not
   the app quitting; after that, mount again.
+- **A control channel** on the same port (RPC program `0x20004D44`, JSON both ways; see
+  `MobileDiskControl`): every 2 seconds the Mac reports its connection, USB link speed and
+  what's mounted, and the device answers with its name. The device app shows "Mac connected ·
+  USB 3 · 10 Gb/s". iOS gives apps no way to read the link speed themselves.
 
 ### Limits
 
-- The app must stay **open, in the foreground**. The screen stays on while sharing. When the
-  app goes to the background it keeps serving for about 30 seconds, then pauses. A mounted Mac
-  waits, and carries on when the app is back.
-- NFSv3 has no extended attributes, so macOS stores them in `._name` files next to the
-  originals. Hard links aren't supported.
-- The iPhone's file system is case-sensitive, unlike a Mac's default.
+- The device app must stay **open, in the foreground**. The screen stays on while sharing. When
+  the app goes to the background it keeps serving for about 30 seconds, then pauses. A mounted
+  Mac waits, and carries on when the app is back.
+- The Mac app must stay **running while anything is mounted**: it carries the USB connection,
+  and it force-unmounts if the device goes away so Finder doesn't hang. Quitting it ejects
+  everything first (or says what's still in use).
+- NFSv3 has no extended attributes, so on the Documents mount macOS stores them in `._name` files
+  next to the originals. Hard links aren't supported. Disk images don't have these limits.
+- The device's file system is case-sensitive, unlike a Mac's default.
 - Wi-Fi traffic isn't encrypted. USB traffic never leaves the cable.
+- The Mac app isn't sandboxed (it talks to `usbmuxd` and runs `mount_nfs`, `diskutil` and
+  `hdiutil`), so it can't go on the Mac App Store.
 
 ## Requirements
 
 - Xcode 27 or later, and [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.39 or later
   (`brew install xcodegen`).
-- iOS/iPadOS 18 or visionOS 2 or later. For fast USB: a device with USB 3, such as an iPhone 15
-  Pro or later or a USB-C iPad Pro, with a USB 3 cable. (The cable that comes with an iPhone is
-  USB 2.)
+- macOS 14 or later; iOS/iPadOS 18 or visionOS 2 or later.
+- For fast USB: a device with USB 3, such as an iPhone 15 Pro or later or a USB-C iPad Pro, with
+  a USB 3 cable. (The cable that comes with an iPhone is USB 2.)
 
 ## Getting started
 
@@ -49,97 +62,128 @@ server running locally. It hasn't run on a device yet.
    ```
 
 2. Edit `Config/Secrets.xcconfig` and set `APP_BUNDLE_IDENTIFIER` (a bundle ID you own) and
-   `DEVELOPMENT_TEAM` (your Apple developer team ID).
+   `DEVELOPMENT_TEAM` (your Apple developer team ID). The Mac app uses
+   `$(APP_BUNDLE_IDENTIFIER).mac`.
 
-3. Generate the Xcode project, open it, and run the `MobileDisk` scheme on your device:
+3. Generate the Xcode project and open it:
 
    ```sh
    xcodegen generate
    open MobileDisk.xcodeproj
    ```
 
-4. Build the Mac tool:
-
-   ```sh
-   cd MobileDiskKit && swift build -c release
-   # the tool is MobileDiskKit/.build/release/mobiledisk
-   ```
+4. Run the `MobileDisk` scheme on your device, and the `MobileDiskMac` scheme on your Mac. Both
+   schemes run optimized builds: the server is much slower unoptimized.
 
 ## Using it
 
-1. In the app, turn on **Share disk**.
-2. Connect the device with a cable (and trust the Mac if asked), then on the Mac:
+1. On the device, open MobileDisk and turn on **Share disk**.
+2. On the Mac, open MobileDisk. It lives in the menu bar (an external-drive icon), with no Dock
+   icon.
+3. Connect the device with a cable (and trust the Mac if asked). It appears in the menu with its
+   USB link speed. A locked iPhone doesn't use the cable for data; the menu notices (from the
+   port's USB Power Delivery state) and asks you to unlock it.
+4. Choose **Mount** next to Documents to open the device's Documents folder in Finder (at
+   `~/MobileDisk`), or create and attach a disk image (below).
 
-   ```sh
-   mobiledisk mount            # mounts at ~/MobileDisk and opens it in Finder
-   ```
+For **Wi-Fi**, turn on **Also share over Wi-Fi** in the device app. The device appears in the
+Mac app's menu; enter the access code shown on the device. A device that's connected both ways
+is shown once, over USB. **Disconnect** ejects everything from a Wi-Fi device and stops using it
+until you choose **Connect**.
 
-   Keep it running while you use the disk. Ctrl-C (or ejecting in Finder) unmounts. If the cable
-   is pulled, it force-unmounts so Finder doesn't hang.
+The device app shows, under **Over USB** and **Over Wi-Fi**, whether a Mac is connected that way
+(with the USB link speed) and what it has mounted.
 
-Other commands:
+The first time it mounts something, macOS may ask to let MobileDisk access network volumes. On
+macOS 15 and later it also asks for local network access, for Wi-Fi; until that's allowed, the
+menu says so and Wi-Fi devices don't appear (Privacy & Security › Local Network in System
+Settings).
+
+The menu also has **Compact disk images when ejecting** and **Open at login**.
+
+### Disk images
+
+A disk image is an APFS sparse bundle stored in the device's Documents folder (for example
+`Projects.sparsebundle`) and attached on the Mac as a removable disk in `/Volumes`. It only
+takes space on the device as it fills, up to the maximum size you choose. In the Mac app's menu:
+
+- **New…** creates one: a name, a maximum size (up to the device's free space), and whether to
+  attach it straight away. The Mac formats it as APFS; iOS has no tools to do that.
+- **Attach** / **Eject**, and **Show** to open it in Finder. One image is attached at a time.
+- **Compact Now** (in the ⋯ menu) gives space freed inside the image back to the device. An
+  attached image is ejected, compacted and attached again. With **Compact disk images when
+  ejecting**, this happens after every eject.
+- **Delete…** removes an image that isn't attached, after asking.
+
+Each image shows the space it takes on the device and its maximum size.
+
+Use disk images for projects, git repositories and anything with many small files. The Mac's own
+APFS handles files and metadata, so an image behaves like a local disk (extended attributes,
+Spotlight, file watching) and only 8 MB band files cross the cable. To do this, the Mac app
+mounts the device's Documents folder out of sight at `~/.mobiledisk/<device>/share`. On the
+device you see band files, not your files.
+
+## The `mobiledisk` command-line tool
+
+The same Mac code as a command-line tool, for scripting and diagnostics:
 
 ```sh
-mobiledisk devices                               # devices usbmuxd can see
-mobiledisk mount --wifi --code ABCD2345          # over Wi-Fi (code from the app)
+cd MobileDiskKit && swift build -c release
+# the tool is MobileDiskKit/.build/release/mobiledisk
+```
+
+```sh
+mobiledisk devices                               # devices usbmuxd can see, with link speeds
+mobiledisk mount                                 # mount Documents at ~/MobileDisk until Ctrl-C
 mobiledisk mount --at ~/Somewhere --no-open
-mobiledisk mount --image                         # disk-image mode (see below)
-mobiledisk image delete X.sparsebundle           # delete a disk image from the device over USB
+mobiledisk mount --image Projects --size 200g    # attach a disk image (creating it if needed)
+mobiledisk mount --image --compact-on-eject
+mobiledisk browse                                # watch for devices sharing over Wi-Fi
+mobiledisk images                                # list disk images on the device
+mobiledisk image create Projects --size 64g
+mobiledisk image compact Projects
+mobiledisk image delete Projects
 mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
                                                  # write, read back, verify and time, no mount
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
 ```
 
-`check` bypasses the Mac's NFS client and macOS's network-volume permission, so it tells a server
-problem apart from a Mac-side one.
+Add `--wifi --code ABCD2345` to `mount`, `images` and `image` to use Wi-Fi (with `--host` to skip
+Bonjour). Ctrl-C or ejecting in Finder ends a `mount`. Don't run the tool and the Mac app on the
+same device at the same time.
 
-Measured with an iPhone 15 Pro on a MacBook Pro (1 GB, 1 MB requests, 16 in flight):
+`images`, `image create`, `compact` and `delete`, and `check` talk NFS directly. They bypass the
+Mac's NFS client and macOS's network-volume permission, so they also tell a server problem apart
+from a Mac-side one.
+
+## Performance
+
+Measured with an iPhone 15 Pro on a MacBook Pro (`mobiledisk check`, 1 GB, 1 MB requests, 16 in
+flight):
 
 | Link | Write | Read |
 |---|---|---|
 | USB 2 (480 Mb/s) | 31 MB/s | 31 MB/s |
 | USB 3 (5 Gb/s) | 240 MB/s | 385 MB/s |
+| USB 3 (10 Gb/s) | 234 MB/s | 599 MB/s |
 
-`system_profiler SPUSBHostDataType` shows the link speed. If a USB 3 cable still gives 480 Mb/s,
-unlock the phone, replug, and try the plug the other way up: in our tests the iPhone only brought
-up USB 3 unlocked, and in one orientation. `ioreg -r -c AppleTCControllerType10 -l` shows what
-the port negotiated (`TransportsActive`).
+Smoke test over a 10 Gb/s USB link:
 
-### Disk-image mode
-
-`mobiledisk mount --image` keeps an APFS sparse bundle (`MobileDisk.sparsebundle`) in the app's
-Documents folder and attaches it as a removable disk in `/Volumes`. The share it lives on is
-mounted out of sight at `~/.mobiledisk/share`. The image only takes space on the device as it
-fills; `--size` sets its maximum (default: the device's free space when it's created).
-
-The app's **Disk image** section manages images: it shows each image's space on the device and
-its maximum size, sets the size for a new image, and has **Compact Now**, **Delete** and a
-**Compact when ejecting** toggle. Creating and compacting need macOS's `hdiutil`, so the Mac tool
-does the work. While it runs, it reports to the app every 2 seconds over a small control
-channel on the same port (RPC program `0x20004D44`, JSON both ways; see `MobileDiskControl`),
-and picks up the app's settings and requests. **Compact Now** on an attached image makes the Mac
-eject it, compact it and attach it again. Space freed inside an image only returns to the
-device after compacting.
-
-The tool also reads the USB link speed from macOS (`mobiledisk devices`, the mount log, and a
-warning at 480 Mb/s) and passes it to the app, which shows "Mac connected · USB 3 · 10 Gb/s".
-iOS gives apps no way to read it themselves.
-
-Use it for projects, git repositories and anything with many small files. The Mac's own APFS
-handles files and metadata, so it behaves like a local disk (extended attributes, Spotlight,
-file watching) and only 8 MB band files cross the cable. On the device you see band files, not
-your files. Ctrl-C ejects the image, then unmounts the share.
-
-Smoke test on an iPhone 15 Pro over a 10 Gb/s USB link:
-
-| | Plain mount | Disk-image mode |
+| | Documents mount | Disk image |
 |---|---|---|
 | Write 1 GB (`cp`) | ~210 MB/s | 222 MB/s |
+| Read 1 GB | ~140 MB/s | – |
 | Create 1000 small files | 13–17 s | 0.19 s |
 | Delete 1000 small files | 7–13 s | 0.05 s |
 
-(The plain-mount small-file numbers were measured before the FSSTAT fix below, which should
-improve them too.)
+The Documents-mount small-file numbers were measured before the FSSTAT fix below, which should
+improve them. Reads through Finder are slower than `check`'s direct reads, likely because of how
+the Mac's NFS client issues them. Wi-Fi is much slower than USB 3 and varies with the network.
+
+If a USB 3 cable still gives 480 Mb/s (the Mac app shows it in orange), unlock the device,
+replug, and try the plug the other way up: in our tests the iPhone only brought up USB 3
+unlocked, and in one orientation. `system_profiler SPUSBHostDataType` shows the link speed, and
+`ioreg -r -c AppleTCControllerType10 -l` what the port negotiated (`TransportsActive`).
 
 FSSTAT (free space) used to ask iOS for "available capacity for important usage" on every call,
 which can take seconds; a disk image asks for free space constantly. It now answers at once from
@@ -165,8 +209,8 @@ The tests start the server on a temporary folder and send it raw NFS calls over 
 writes, directory paging, renames with open handles, pipelined requests, forged handles, and the
 access code.
 
-To try the app without a device, run it in the iOS Simulator. The Simulator shares the Mac's
-network, so the server is at `127.0.0.1:49049`:
+To try the device app without a device, run it in the iOS Simulator. The Simulator shares the
+Mac's network, so the server is at `127.0.0.1:49049`:
 
 ```sh
 mkdir -p ~/MobileDiskSim
@@ -175,7 +219,10 @@ mount_nfs -o vers=3,tcp,port=49049,mountport=49049,locallocks 127.0.0.1:/ ~/Mobi
 
 ## Next steps
 
-- Measure USB throughput on a real device, and tune (fewer copies on reads, larger TCP buffers).
-- An optional sparse bundle disk image on top of the share: a real APFS volume, with extended
-  attributes and Spotlight, kept in 8 MB pieces on the device.
-- A menu bar app on the Mac, in place of the command-line tool.
+- Re-measure the Documents mount after the FSSTAT fix; measure Wi-Fi.
+- Auto-mount per device when it connects.
+- Notarized builds of the Mac app for sharing outside Xcode.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
