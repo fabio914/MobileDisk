@@ -80,6 +80,12 @@ public final class NFSServer {
     public var stateHandler: ((State) -> Void)?
     /// Called on any queue.
     public var logHandler: ((String) -> Void)?
+    /// Called on a work queue when the Mac tool reports its status; returns the app's state.
+    /// Must answer quickly.
+    public var controlHandler: ((MobileDiskControl.MacStatus) -> MobileDiskControl.AppState)? {
+        get { handler.controlHandler }
+        set { handler.controlHandler = newValue }
+    }
 
     private let handler: NFSHandler
     private let queue = DispatchQueue(label: "MobileDisk.NFSServer")

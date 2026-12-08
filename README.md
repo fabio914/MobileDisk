@@ -84,6 +84,7 @@ mobiledisk devices                               # devices usbmuxd can see
 mobiledisk mount --wifi --code ABCD2345          # over Wi-Fi (code from the app)
 mobiledisk mount --at ~/Somewhere --no-open
 mobiledisk mount --image                         # disk-image mode (see below)
+mobiledisk image delete X.sparsebundle           # delete a disk image from the device over USB
 mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
                                                  # write, read back, verify and time, no mount
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
@@ -110,6 +111,19 @@ the port negotiated (`TransportsActive`).
 Documents folder and attaches it as a removable disk in `/Volumes`. The share it lives on is
 mounted out of sight at `~/.mobiledisk/share`. The image only takes space on the device as it
 fills; `--size` sets its maximum (default: the device's free space when it's created).
+
+The app's **Disk image** section manages images: it shows each image's space on the device and
+its maximum size, sets the size for a new image, and has **Compact Now**, **Delete** and a
+**Compact when ejecting** toggle. Creating and compacting need macOS's `hdiutil`, so the Mac tool
+does the work. While it runs, it reports to the app every 2 seconds over a small control
+channel on the same port (RPC program `0x20004D44`, JSON both ways; see `MobileDiskControl`),
+and picks up the app's settings and requests. **Compact Now** on an attached image makes the Mac
+eject it, compact it and attach it again. Space freed inside an image only returns to the
+device after compacting.
+
+The tool also reads the USB link speed from macOS (`mobiledisk devices`, the mount log, and a
+warning at 480 Mb/s) and passes it to the app, which shows "Mac connected · USB 3 · 10 Gb/s".
+iOS gives apps no way to read it themselves.
 
 Use it for projects, git repositories and anything with many small files. The Mac's own APFS
 handles files and metadata, so it behaves like a local disk (extended attributes, Spotlight,

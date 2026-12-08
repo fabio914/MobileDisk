@@ -10,6 +10,7 @@ struct ContentView: View {
                 diskSection
                 usbSection
                 wifiSection
+                DiskImageSection(images: model.images, freeBytes: model.freeBytes)
                 if model.isSharing { activitySection }
                 logSection
             }
@@ -29,6 +30,7 @@ struct ContentView: View {
                 Text(statusText)
                     .foregroundStyle(.secondary)
             }
+            MacConnectionRow(images: model.images)
             if let free = model.freeBytes, let total = model.totalBytes {
                 LabeledContent("Space available", value: "\(bytes(free)) of \(bytes(total))")
             }
@@ -41,6 +43,7 @@ struct ContentView: View {
         Section("Over USB") {
             Text("Connect this device to your Mac with a cable, then run:")
             command("mobiledisk mount")
+            command("mobiledisk mount --image")
         }
     }
 

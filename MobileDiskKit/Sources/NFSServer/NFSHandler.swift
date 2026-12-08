@@ -50,11 +50,40 @@ final class NFSHandler {
             writer = handleMount(&call, clientIsTrusted: clientIsTrusted)
         case RPC.programMount:
             writer = RPC.programMismatchReply(xid: call.xid, low: 3, high: 3)
+        case MobileDiskControl.program where call.version == MobileDiskControl.version:
+            writer = handleControl(&call, clientIsTrusted: clientIsTrusted)
         default:
             writer = RPC.acceptedReply(xid: call.xid, status: .programUnavailable)
         }
         RPC.finishRecord(&writer)
         return writer.bytes
+    }
+
+    // MARK: - Control
+
+    /// Answers the Mac tool's status with the app's state. Nil means nobody handles it.
+    var controlHandler: ((MobileDiskControl.MacStatus) -> MobileDiskControl.AppState)?
+
+    private func handleControl(_ call: inout RPC.Call, clientIsTrusted: Bool) -> XDRWriter {
+        guard call.procedure == MobileDiskControl.procedureExchange else {
+            return RPC.acceptedReply(xid: call.xid, status: call.procedure == 0 ? .success : .procedureUnavailable)
+        }
+        guard let body = try? call.arguments.opaque(max: 1 << 20),
+              let status = try? JSONDecoder().decode(MobileDiskControl.MacStatus.self, from: Data(body)) else {
+            return RPC.acceptedReply(xid: call.xid, status: .garbageArguments)
+        }
+        var writer = RPC.acceptedReply(xid: call.xid, status: .success)
+        let code = accessCode()
+        let allowed = clientIsTrusted
+            || (code.map { !$0.isEmpty && status.accessCode?.caseInsensitiveCompare($0) == .orderedSame } ?? false)
+        guard allowed, let controlHandler,
+              let state = try? JSONEncoder().encode(controlHandler(status)) else {
+            writer.u32(1) // refused
+            return writer
+        }
+        writer.u32(0)
+        writer.opaque(state)
+        return writer
     }
 
     // MARK: - MOUNT

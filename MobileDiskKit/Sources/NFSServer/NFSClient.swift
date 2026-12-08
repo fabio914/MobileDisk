@@ -65,6 +65,53 @@ public final class NFSClient {
         try check(&reply, "COMMIT")
     }
 
+    /// Looks up `name`; returns its handle and whether it's a directory.
+    public func lookup(in directory: [UInt8], name: String) throws -> (handle: [UInt8], isDirectory: Bool) {
+        var reply = try nfs(.lookup) { $0.opaque(directory); $0.string(name) }
+        try check(&reply, "LOOKUP \(name)")
+        let handle = try reply.opaque()
+        guard try reply.bool() else { throw Failure(description: "LOOKUP \(name) returned no attributes") }
+        let type = try reply.u32()
+        return (handle, type == 2)
+    }
+
+    /// The names in a directory.
+    public func list(_ directory: [UInt8]) throws -> [String] {
+        var names: [String] = []
+        var cookie: UInt64 = 0
+        var verifier: UInt64 = 0
+        while true {
+            var reply = try nfs(.readdir) { $0.opaque(directory); $0.u64(cookie); $0.u64(verifier); $0.u32(32768) }
+            try check(&reply, "READDIR")
+            if try reply.bool() { _ = try reply.fixedOpaque(FileAttributes.encodedSize) }
+            verifier = try reply.u64()
+            while try reply.bool() {
+                _ = try reply.u64()
+                names.append(try reply.string())
+                cookie = try reply.u64()
+            }
+            if try reply.bool() { return names }
+        }
+    }
+
+    /// Removes `name` from `directory`, with everything in it if it's a folder.
+    public func removeTree(in directory: [UInt8], name: String) throws {
+        let item = try lookup(in: directory, name: name)
+        if item.isDirectory {
+            for child in try list(item.handle) { try removeTree(in: item.handle, name: child) }
+        }
+        try remove(in: directory, name: name, isDirectory: item.isDirectory)
+    }
+
+    /// Exchanges status with the app over the control program (see `MobileDiskControl`).
+    public func exchange(_ status: MobileDiskControl.MacStatus) throws -> MobileDiskControl.AppState {
+        var args = XDRWriter()
+        args.opaque(try JSONEncoder().encode(status))
+        var reply = try call(program: MobileDiskControl.program, procedure: MobileDiskControl.procedureExchange, args.bytes)
+        guard try reply.u32() == 0 else { throw Failure(description: "the app refused the control request") }
+        return try JSONDecoder().decode(MobileDiskControl.AppState.self, from: Data(try reply.opaque(max: 1 << 20)))
+    }
+
     /// Writes `chunks` sequentially from offset 0, keeping up to `depth` requests in flight.
     public func write(_ file: [UInt8], chunks: [[UInt8]], depth: Int = 16) throws {
         var offset: UInt64 = 0
@@ -159,7 +206,7 @@ public final class NFSClient {
         var message = XDRWriter(capacity: arguments.count + 128)
         message.u32(0)
         message.u32(xid); message.u32(0); message.u32(2)
-        message.u32(program); message.u32(3); message.u32(procedure)
+        message.u32(program); message.u32(program == MobileDiskControl.program ? MobileDiskControl.version : 3); message.u32(procedure)
         var credential = XDRWriter()
         credential.u32(0); credential.string("mobiledisk"); credential.u32(getuid()); credential.u32(getgid()); credential.u32(0)
         message.u32(RPC.authSys); message.opaque(credential.bytes)
