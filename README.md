@@ -199,6 +199,14 @@ Scripts/smoke-test.sh ~/MobileDisk 512
 
 The first time, macOS may ask to let your terminal access network volumes.
 
+## App icons
+
+`Scripts/make-icons.swift` draws the icons (a drive floating in front of a soft gradient) with
+Core Graphics and writes them into the asset catalogs: one image for iOS and iPadOS, a layered
+icon for visionOS (gradient at the back, drive in front, so it floats with parallax), and the
+macOS sizes in the standard rounded square. To change them, edit the script and run
+`swift Scripts/make-icons.swift`.
+
 ## Testing
 
 ```sh

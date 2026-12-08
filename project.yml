@@ -57,6 +57,10 @@ targets:
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2,7"
+        # Drawn by Scripts/make-icons.swift. visionOS gets a layered icon (the drive floats in
+        # front of the gradient).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        "ASSETCATALOG_COMPILER_APPICON_NAME[sdk=xros*]": AppIcon-visionOS
   MobileDiskMac:
     type: application
     platform: macOS
@@ -84,6 +88,7 @@ targets:
       base:
         PRODUCT_NAME: MobileDisk
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_IDENTIFIER).mac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         GENERATE_INFOPLIST_FILE: NO
         # Not sandboxed: it talks to usbmuxd and runs mount_nfs, diskutil and hdiutil.
