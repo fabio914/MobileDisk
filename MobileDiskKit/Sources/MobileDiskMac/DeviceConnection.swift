@@ -2,8 +2,8 @@
 import Foundation
 import NFSServer
 
-/// Everything the Mac does with one device running MobileDisk: reaching it (over USB through
-/// usbmuxd, or over Wi-Fi), mounting its Documents folder in Finder, managing and attaching its
+/// Everything the Mac does with one device running MobileDisk: reaching it (over USB, through
+/// the USB network link when it's there and usbmuxd otherwise, or over Wi-Fi), mounting its Documents folder in Finder, managing and attaching its
 /// disk images, and reporting to the app over the control channel.
 ///
 /// Calls block (mounting, hdiutil) and are serialized by a lock, so call them off the main
@@ -36,6 +36,8 @@ public final class DeviceConnection: @unchecked Sendable {
         public var attachedImage: String?
         public var attachedImageMountPoint: String?
         public var activity: String?
+        /// The USB network interface in use ("en9"), or nil when going through usbmuxd.
+        public var usbNetworkInterface: String?
 
         public init() {}
     }
@@ -60,6 +62,8 @@ public final class DeviceConnection: @unchecked Sendable {
     public var log: (String) -> Void = { _ in }
     /// Compact the disk image after ejecting it, so space freed on it returns to the device.
     public var compactOnEject = false
+    /// Over USB, use the USB network link when there is one instead of usbmuxd.
+    public var useUSBNetworkLink = true
 
     private let lock = NSRecursiveLock()
     private let stateDirectory: String
@@ -72,6 +76,9 @@ public final class DeviceConnection: @unchecked Sendable {
     private var deviceName: String?
     private var linkSpeed: Int64?
     private var activity: String?
+    /// The USB network link, once found; nil means usbmuxd.
+    private var link: USBNetworkLink.Endpoint?
+    private var linkLastLooked: Date?
 
     public init(transport: Transport, port: UInt16 = NFSServer.defaultPort,
                 stateDirectory: String = ("~/.mobiledisk" as NSString).expandingTildeInPath) {
@@ -93,6 +100,7 @@ public final class DeviceConnection: @unchecked Sendable {
         snapshot.attachedImage = image?.fileName
         snapshot.attachedImageMountPoint = image?.attached.mountPoint
         snapshot.activity = activity
+        snapshot.usbNetworkInterface = link?.interface
         return snapshot
     }
 
@@ -113,9 +121,29 @@ public final class DeviceConnection: @unchecked Sendable {
 
     // MARK: - Reaching the app
 
+    /// Looks for the USB network link (at most every 15 seconds while there isn't one).
+    private func lookForLink() {
+        guard case .usb(let device) = transport, useUSBNetworkLink, link == nil else { return }
+        if let linkLastLooked, Date().timeIntervalSince(linkLastLooked) < 15 { return }
+        linkLastLooked = Date()
+        if let found = USBNetworkLink.find(device: device, port: port, status: currentStatus) {
+            link = found
+            log("USB: using the USB network link (\(found.interface)) instead of usbmuxd.")
+        }
+    }
+
     private func openSocket() throws -> Int32 {
         switch transport {
         case .usb(let device):
+            if let link {
+                do {
+                    return try TCPConnection.open(host: link.host, port: port, timeout: 2)
+                } catch {
+                    log("USB: the USB network link stopped answering; using usbmuxd.")
+                    self.link = nil
+                    linkLastLooked = nil
+                }
+            }
             let fd = try USBMux.connect(deviceID: device.id, port: port)
             // Don't wait forever if the cable's link drops in the middle of a call.
             var timeout = timeval(tv_sec: 10, tv_usec: 0)
@@ -127,19 +155,20 @@ public final class DeviceConnection: @unchecked Sendable {
     }
 
     private var exportPath: String {
-        if case .wifi(_, _, _, let code) = transport { return "/" + code }
-        return "/"
+        accessCode.map { "/" + $0 } ?? "/"
     }
 
+    /// Needed over Wi-Fi and the USB network link; usbmuxd connections are trusted.
     private var accessCode: String? {
         if case .wifi(_, _, _, let code) = transport { return code }
-        return nil
+        return link?.accessCode
     }
 
     /// The direct NFS client used for the control channel and for managing images (no kernel
     /// mount needed, and no macOS network-volume permission).
     private func connectedClient() throws -> (NFSClient, [UInt8]) {
         if let client { return (client, rootHandle) }
+        lookForLink()
         let client = NFSClient(socket: try openSocket())
         do {
             rootHandle = try client.mount(exportPath)
@@ -170,10 +199,13 @@ public final class DeviceConnection: @unchecked Sendable {
         try withClient { _, _ in }
     }
 
-    /// Where the Mac's NFS client should connect: for USB, a local port forwarded over the cable.
+    /// Where the Mac's NFS client should connect: for USB, the device's address on the USB
+    /// network link, or else a local port forwarded through usbmuxd.
     private func mountSource() throws -> (host: String, port: UInt16) {
         switch transport {
         case .usb(let device):
+            lookForLink()
+            if let link { return (link.host, port) }
             if let forwarder { return ("127.0.0.1", forwarder.localPort) }
             let forwarder = PortForwarder(deviceID: device.id, devicePort: port)
             forwarder.log = { [weak self] in self?.log($0) }
@@ -186,6 +218,22 @@ public final class DeviceConnection: @unchecked Sendable {
         }
     }
 
+    /// Mounts the share with the Mac's NFS client. If the USB network link fails, tries again
+    /// through usbmuxd.
+    private func mount(at mountPoint: String, browse: Bool) throws {
+        let source = try mountSource()
+        do {
+            try Mounter.mount(host: source.host, port: source.port, exportPath: exportPath, at: mountPoint, browse: browse)
+        } catch where link != nil {
+            log("USB: mounting over the USB network link failed (\(error)); using usbmuxd.")
+            link = nil
+            linkLastLooked = Date() // don't switch back right away
+            client = nil
+            let source = try mountSource()
+            try Mounter.mount(host: source.host, port: source.port, exportPath: exportPath, at: mountPoint, browse: browse)
+        }
+    }
+
     // MARK: - Documents in Finder
 
     public func mountDocuments(at mountPoint: String) throws {
@@ -194,8 +242,7 @@ public final class DeviceConnection: @unchecked Sendable {
         guard documentsMountPoint == nil else { return }
         try checkReachable()
         if Mounter.isMounted(mountPoint) { throw Failure("Something is already mounted at \(mountPoint).") }
-        let source = try mountSource()
-        try Mounter.mount(host: source.host, port: source.port, exportPath: exportPath, at: mountPoint)
+        try mount(at: mountPoint, browse: true)
         documentsMountPoint = mountPoint
         log("Documents mounted at \(mountPoint).")
         exchange()
@@ -220,8 +267,7 @@ public final class DeviceConnection: @unchecked Sendable {
         if let shareMountPoint, Mounter.isMounted(shareMountPoint) { return shareMountPoint }
         let mountPoint = stateDirectory + "/" + key + "/share"
         if !Mounter.isMounted(mountPoint) {
-            let source = try mountSource()
-            try Mounter.mount(host: source.host, port: source.port, exportPath: exportPath, at: mountPoint, browse: false)
+            try mount(at: mountPoint, browse: false)
         }
         shareMountPoint = mountPoint
         return mountPoint
@@ -427,12 +473,16 @@ public final class DeviceConnection: @unchecked Sendable {
 
     /// Sends the Mac's status to the app and notes the app's name. Failures are ignored (the
     /// app may be briefly in the background).
-    private func exchange() {
-        let status = MobileDiskControl.MacStatus(
+    private var currentStatus: MobileDiskControl.MacStatus {
+        MobileDiskControl.MacStatus(
             connection: transport.isUSB ? "usb" : "wifi", linkSpeed: linkSpeed,
             documentsMounted: documentsMountPoint != nil, attachedImage: image?.fileName,
             activity: activity, accessCode: accessCode
         )
+    }
+
+    private func exchange() {
+        let status = currentStatus
         if let state = try? withClient({ client, _ in try client.exchange(status) }), let name = state.deviceName {
             deviceName = name
         }
@@ -452,6 +502,8 @@ public final class DeviceConnection: @unchecked Sendable {
             shareMountPoint = nil
             documentsMountPoint = nil
             client = nil
+            link = nil
+            linkLastLooked = nil
             forwarder?.stop()
             forwarder = nil
             return

@@ -76,13 +76,22 @@ final class NFSHandler {
         let code = accessCode()
         let allowed = clientIsTrusted
             || (code.map { !$0.isEmpty && status.accessCode?.caseInsensitiveCompare($0) == .orderedSame } ?? false)
-        guard allowed, let controlHandler,
-              let state = try? JSONEncoder().encode(controlHandler(status)) else {
+        guard allowed, let controlHandler else {
             writer.u32(1) // refused
             return writer
         }
+        var state = controlHandler(status)
+        if clientIsTrusted {
+            // What the Mac needs to reach the app over the USB network link.
+            state.accessCode = code
+            state.linkAddresses = LinkAddresses.linkLocalIPv6()
+        }
+        guard let encoded = try? JSONEncoder().encode(state) else {
+            writer.u32(1)
+            return writer
+        }
         writer.u32(0)
-        writer.opaque(state)
+        writer.opaque(encoded)
         return writer
     }
 

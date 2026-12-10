@@ -8,7 +8,8 @@ import Foundation
 /// status word (0 = OK, 1 = refused) and the app's state as JSON (opaque). The Mac calls it every
 /// couple of seconds while it's connected.
 ///
-/// Clients on the USB link are trusted; Wi-Fi clients must include the access code.
+/// Clients on the device itself (USB through usbmuxd) are trusted; others (the USB network link,
+/// Wi-Fi) must include the access code.
 public enum MobileDiskControl {
     public static let program: UInt32 = 0x2000_4D44
     public static let version: UInt32 = 1
@@ -42,9 +43,16 @@ public enum MobileDiskControl {
     public struct AppState: Codable, Equatable, Sendable {
         /// The device's name, for the Mac to show.
         public var deviceName: String?
+        /// For the Mac to use the USB network link instead of usbmuxd: the access code that
+        /// connection needs, and the device's IPv6 link-local addresses (without a scope). Only
+        /// sent to clients on the device itself (usbmuxd delivers USB connections there).
+        public var accessCode: String?
+        public var linkAddresses: [String]?
 
-        public init(deviceName: String? = nil) {
+        public init(deviceName: String? = nil, accessCode: String? = nil, linkAddresses: [String]? = nil) {
             self.deviceName = deviceName
+            self.accessCode = accessCode
+            self.linkAddresses = linkAddresses
         }
     }
 

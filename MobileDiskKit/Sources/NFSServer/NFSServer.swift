@@ -40,8 +40,10 @@ public final class ServerStatistics {
 /// NFS and MOUNT share one port, so a Mac mounts it with
 /// `mount_nfs -o port=P,mountport=P,tcp,vers=3 host:/ /mount/point`.
 ///
-/// - Clients on the loopback interface are trusted and mount `/`. On iOS that's the USB link:
-///   usbmuxd delivers connections from the Mac to the device's loopback address.
+/// - Clients on the loopback interface are trusted and mount `/`. On iOS that's USB through
+///   usbmuxd, which delivers connections from the Mac to the device's loopback address.
+/// - Clients on a wired interface (the USB network link iOS brings up with a Mac) are always
+///   accepted, and must mount `/<access code>`. The Mac learns the code over usbmuxd.
 /// - Other clients (Wi-Fi) are only accepted when `allowRemoteClients` is on, and must mount
 ///   `/<access code>`.
 public final class NFSServer {
@@ -157,15 +159,10 @@ public final class NFSServer {
         parameters.allowLocalEndpointReuse = true
         guard let port = NWEndpoint.Port(rawValue: configuration.port) else { throw NFSStatus.inval }
 
-        let listener: NWListener
-        if configuration.allowRemoteClients {
-            listener = try NWListener(using: parameters, on: port)
-            if let name = configuration.serviceName {
-                listener.service = NWListener.Service(name: name, type: Self.bonjourServiceType)
-            }
-        } else {
-            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
-            listener = try NWListener(using: parameters)
+        // Listen on every interface; `admission` decides per connection.
+        let listener = try NWListener(using: parameters, on: port)
+        if configuration.allowRemoteClients, let name = configuration.serviceName {
+            listener.service = NWListener.Service(name: name, type: Self.bonjourServiceType)
         }
 
         listener.stateUpdateHandler = { [weak self, weak listener] state in
@@ -191,25 +188,73 @@ public final class NFSServer {
     }
 
     private func accept(_ nwConnection: NWConnection) {
-        let trusted = Self.isLoopback(nwConnection.endpoint)
-        if !trusted && !configuration.allowRemoteClients {
-            nwConnection.cancel()
-            return
-        }
-        let connection = ClientConnection(
-            connection: nwConnection, trusted: trusted, queue: queue, workQueue: workQueue, handler: handler
-        )
+        let connection = ClientConnection(connection: nwConnection, queue: queue, workQueue: workQueue, handler: handler)
         let id = ObjectIdentifier(connection)
         connections[id] = connection
-        statistics.update { $0.activeConnections = self.connections.count }
-        logHandler?("Client connected: \(nwConnection.endpoint)\(trusted ? " (USB/local)" : "")")
-        connection.onClose = { [weak self] in
+        // Decided once the connection is ready and its path (interface) is known.
+        connection.admit = { [weak self] path in
+            guard let self else { return nil }
+            let admission = self.admission(for: nwConnection.endpoint, path: path)
+            switch admission {
+            case .local:
+                self.logHandler?("Client connected: \(nwConnection.endpoint) (USB/local)")
+            case .usbLink(let interface):
+                self.logHandler?("Client connected: \(nwConnection.endpoint) (USB network link, \(interface))")
+            case .remote:
+                self.logHandler?("Client connected: \(nwConnection.endpoint)")
+            case nil:
+                let interface = path.flatMap { Self.interface(of: nwConnection.endpoint, path: $0) }
+                self.logHandler?("Refused \(nwConnection.endpoint)\(interface.map { " on \($0.name)" } ?? ""): Wi-Fi sharing is off")
+            }
+            if admission != nil {
+                self.statistics.update { $0.activeConnections = self.connections.count }
+            }
+            return admission.map { $0 == .local }
+        }
+        connection.onClose = { [weak self] admitted in
             guard let self else { return }
             self.connections[id] = nil
             self.statistics.update { $0.activeConnections = self.connections.count }
-            self.logHandler?("Client disconnected: \(nwConnection.endpoint)")
+            if admitted { self.logHandler?("Client disconnected: \(nwConnection.endpoint)") }
         }
         connection.start()
+    }
+
+    enum Admission: Equatable {
+        /// On the device itself (USB through usbmuxd): trusted.
+        case local
+        /// The wired USB network link: needs the access code, accepted even with Wi-Fi off.
+        case usbLink(String)
+        /// Wi-Fi or another network: needs the access code and `allowRemoteClients`.
+        case remote
+    }
+
+    /// Who a connection comes from, or nil to refuse it. A wired interface counts as the USB
+    /// link: on an iPhone that's the only one, and those clients still need the access code.
+    private func admission(for endpoint: NWEndpoint, path: NWPath?) -> Admission? {
+        if Self.isLoopback(endpoint) { return .local }
+        if let path, let interface = Self.interface(of: endpoint, path: path), Self.isUSBLink(interface) {
+            return .usbLink(interface.name)
+        }
+        return configuration.allowRemoteClients ? .remote : nil
+    }
+
+    /// The interface a connection arrived on: from a scoped (link-local) address, or its path.
+    static func interface(of endpoint: NWEndpoint, path: NWPath) -> NWInterface? {
+        if case .hostPort(.ipv6(let address), _) = endpoint, let interface = address.interface {
+            return interface
+        }
+        return path.availableInterfaces.first
+    }
+
+    static func isUSBLink(_ interface: NWInterface) -> Bool {
+        switch interface.type {
+        case .wiredEthernet: return true
+        case .other:
+            // Not tunnels (VPNs) or peer-to-peer Wi-Fi.
+            return !["utun", "ipsec", "awdl", "llw", "lo"].contains { interface.name.hasPrefix($0) }
+        default: return false
+        }
     }
 
     static func isLoopback(_ endpoint: NWEndpoint) -> Bool {
@@ -243,8 +288,13 @@ final class ClientConnection {
     private static let maxRecordSize = NFSHandler.maxTransferSize + 64 * 1024
 
     let connection: NWConnection
-    let trusted: Bool
-    var onClose: (() -> Void)?
+    /// Called on the queue when the connection is ready: nil refuses it, otherwise whether the
+    /// client is trusted.
+    var admit: ((NWPath?) -> Bool?)?
+    /// Called once, with whether the connection had been admitted.
+    var onClose: ((Bool) -> Void)?
+    private var trusted = false
+    private var admitted = false
 
     private let queue: DispatchQueue
     private let workQueue: DispatchQueue
@@ -252,9 +302,8 @@ final class ClientConnection {
     private var record: [UInt8] = []
     private var closed = false
 
-    init(connection: NWConnection, trusted: Bool, queue: DispatchQueue, workQueue: DispatchQueue, handler: NFSHandler) {
+    init(connection: NWConnection, queue: DispatchQueue, workQueue: DispatchQueue, handler: NFSHandler) {
         self.connection = connection
-        self.trusted = trusted
         self.queue = queue
         self.workQueue = workQueue
         self.handler = handler
@@ -262,13 +311,25 @@ final class ClientConnection {
 
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
             switch state {
-            case .failed, .cancelled: self?.close()
-            default: break
+            case .ready:
+                guard !self.admitted else { return }
+                guard let trusted = self.admit?(self.connection.currentPath) else {
+                    self.close()
+                    return
+                }
+                self.trusted = trusted
+                self.admitted = true
+                self.admit = nil
+                self.readFragmentHeader()
+            case .failed, .cancelled:
+                self.close()
+            default:
+                break
             }
         }
         connection.start(queue: queue)
-        readFragmentHeader()
     }
 
     func cancel() {
@@ -279,8 +340,9 @@ final class ClientConnection {
         guard !closed else { return }
         closed = true
         connection.cancel()
-        onClose?()
+        onClose?(admitted)
         onClose = nil
+        admit = nil
     }
 
     private func readFragmentHeader() {

@@ -119,6 +119,7 @@ struct DeviceView: View {
                 Text(connectionText).font(.caption)
                     .foregroundStyle(isSlowUSB ? .orange : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(connectionHelp)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -136,8 +137,17 @@ struct DeviceView: View {
 
     private var connectionText: String {
         guard device.isUSB else { return "Wi-Fi · slower than USB" }
-        guard let speed = device.snapshot.linkSpeed else { return "USB" }
-        return MobileDiskControl.describe(linkSpeed: speed)
+        let direct = device.snapshot.usbNetworkInterface != nil ? " · direct" : ""
+        guard let speed = device.snapshot.linkSpeed else { return "USB" + direct }
+        return MobileDiskControl.describe(linkSpeed: speed) + direct
+    }
+
+    private var connectionHelp: String {
+        guard device.isUSB else { return "Connected over Wi-Fi." }
+        if let interface = device.snapshot.usbNetworkInterface {
+            return "Connected directly over the USB network link (\(interface))."
+        }
+        return "Connected through usbmuxd. The faster direct USB network link isn't available."
     }
 
     private var isSlowUSB: Bool {

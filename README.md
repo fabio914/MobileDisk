@@ -15,10 +15,16 @@ Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
 - **The Mac app** (`MacApp/`, built on `MobileDiskKit/Sources/MobileDiskMac`) finds devices,
   mounts their Documents folder with the Mac's built-in NFS client, and creates, attaches,
   compacts and deletes disk images on them.
-- **Over USB**, the Mac reaches the device through `usbmuxd`, the same channel Xcode uses. The Mac
-  app opens a local port, forwards it to port 49049 on the device over the cable, and mounts
-  `127.0.0.1`. iOS doesn't let apps act as a USB drive, so the disk is a network volume carried
-  over the cable.
+- **Over USB**, the Mac uses the **USB network link**: a plugged-in iPhone or iPad brings up an
+  Ethernet-over-USB interface to the Mac (such as `en9`), and the Mac mounts the device's
+  link-local address on it, `[fe80::…%en9]`, directly. The Mac gets the access code and that
+  address once over `usbmuxd` (the channel Xcode uses, which the app trusts), and the app accepts
+  wired-link connections that bring the code, even with Wi-Fi sharing off. iOS doesn't let apps
+  act as a USB drive, so the disk is a network volume carried over the cable.
+- **If there's no USB network link** (or it stops answering), the Mac falls back to `usbmuxd`
+  itself: it opens a local port, forwards it to port 49049 on the device over the cable, and
+  mounts `127.0.0.1`. That works too, but usbmuxd caps throughput (see Performance). The Mac
+  app shows "· direct" next to the link speed when it uses the USB network link.
 - **Over Wi-Fi** (off by default), the device app also listens on the network, advertises itself
   with Bonjour (`_mobiledisk._tcp`), and only accepts mounts of `/<access code>`. The code is
   shown in the app; the Mac app asks for it once and keeps it in the Keychain.
@@ -42,6 +48,9 @@ Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
   next to the originals. Hard links aren't supported. Disk images don't have these limits.
 - The device's file system is case-sensitive, unlike a Mac's default.
 - Wi-Fi traffic isn't encrypted. USB traffic never leaves the cable.
+- The app treats any wired interface as the USB link. On an iPad with an Ethernet adapter, that
+  means computers on that wired network can mount it with the access code even with Wi-Fi
+  sharing off.
 - The Mac app isn't sandboxed (it talks to `usbmuxd` and runs `mount_nfs`, `diskutil` and
   `hdiutil`), so it can't go on the Mac App Store.
 
@@ -133,7 +142,8 @@ cd MobileDiskKit && swift build -c release
 ```
 
 ```sh
-mobiledisk devices                               # devices usbmuxd can see, with link speeds
+mobiledisk devices                               # devices usbmuxd can see, link speeds and
+                                                 # USB network interfaces
 mobiledisk mount                                 # mount Documents at ~/MobileDisk until Ctrl-C
 mobiledisk mount --at ~/Somewhere --no-open
 mobiledisk mount --image Projects --size 200g    # attach a disk image (creating it if needed)
@@ -145,11 +155,13 @@ mobiledisk image compact Projects
 mobiledisk image delete Projects
 mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
                                                  # write, read back, verify and time, no mount
-                                                 # (--host <address> --code <code>: any link)
+                                                 # (--usbmux: through usbmuxd;
+                                                 #  --host <address> --code <code>: any link)
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
 ```
 
-Add `--wifi --code ABCD2345` to `mount`, `images` and `image` to use Wi-Fi (with `--host` to skip
+Over USB, commands use the USB network link when there is one; add `--usbmux` to go through
+usbmuxd instead. Add `--wifi --code ABCD2345` to `mount`, `images` and `image` to use Wi-Fi (with `--host` to skip
 Bonjour). Ctrl-C or ejecting in Finder ends a `mount`. Don't run the tool and the Mac app on the
 same device at the same time.
 
@@ -159,8 +171,8 @@ from a Mac-side one.
 
 ## Performance
 
-Measured with an iPhone 15 Pro on a MacBook Pro (`mobiledisk check`, 1 GB, 1 MB requests, 16 in
-flight):
+Measured with an iPhone 15 Pro on a MacBook Pro through usbmuxd, before the USB network link
+(`mobiledisk check`, 1 GB, 1 MB requests, 16 in flight):
 
 | Link | Write | Read |
 |---|---|---|
@@ -188,26 +200,21 @@ Our server isn't it: `mobiledisk serve` on the Mac, tested with `check --via`, d
 about the same `check` numbers as the iPhone 15 Pro, so the device isn't either. That points at
 usbmuxd, which carries every byte between the Mac and the device in user space.
 
-A plugged-in device also brings up a USB network link (an `AppleUSBNCM11Data` interface on the
-Mac, such as `en9`) that skips usbmuxd. At USB 2 it was faster than usbmuxd (iPhone 15 Pro, 128 MB):
+So the Mac now uses the USB network link (an `AppleUSBNCM11Data` interface, such as `en9`),
+which skips usbmuxd. iPhone 15 Pro, `mobiledisk check` against `check --usbmux`:
 
-| USB 2 (480 Mb/s) | Write | Read | Round trip | Small file (create+write+commit+remove) |
+| USB 3 (10 Gb/s), 1 GB | Write | Read | Round trip | Small file (create+write+commit+remove) |
 |---|---|---|---|---|
-| USB network link | 34–36 MB/s | 39 MB/s | 0.35–0.6 ms | ~1.6 ms |
-| usbmuxd | 22–25 MB/s | 29–32 MB/s | 1.7–2 ms | ~13 ms |
+| USB network link | 792–810 MB/s | 817–826 MB/s | 0.26 ms | ~1.2 ms |
+| usbmuxd | 154–253 MB/s | 244–440 MB/s | 1.6–1.7 ms | ~14 ms |
 
-The USB 3 comparison is still to do. To run it, turn on Over Wi-Fi in the app (for now the app
-only accepts other links with Wi-Fi sharing on), then find the device's address on the link and
-run `check` both ways:
+| USB 2 (480 Mb/s), 128 MB | Write | Read | Round trip | Small file |
+|---|---|---|---|---|
+| USB network link | 34–36 MB/s | 39–40 MB/s | 0.35–0.6 ms | ~1.3–1.6 ms |
+| usbmuxd | 22–32 MB/s | 29–32 MB/s | 1.2–2 ms | ~13 ms |
 
-```sh
-# Find the NCM interface (en9 here), then the device's link-local address on it.
-for i in $(ifconfig -l); do ioreg -l -w0 | grep -B30 "\"BSD Name\" = \"$i\"" | grep -q AppleUSBNCM11Data && echo $i; done
-ping6 -c 2 -I en9 ff02::1 > /dev/null; ndp -an | grep en9 | grep -v permanent
-
-mobiledisk check --mb 1024 --host 'fe80::…%en9' --code ABCD2345   # USB network link
-mobiledisk check --mb 1024                                        # usbmuxd
-```
+The usbmuxd numbers also vary a lot from run to run; the direct ones don't. The tables above
+this section were measured through usbmuxd.
 
 If a USB 3 cable still gives 480 Mb/s (the Mac app shows it in orange), unlock the device,
 replug, and try the plug the other way up: in our tests the iPhone only brought up USB 3

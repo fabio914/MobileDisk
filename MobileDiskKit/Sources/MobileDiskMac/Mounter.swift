@@ -20,7 +20,8 @@ public enum Mounter {
             // Operations can be interrupted (Ctrl-C) if the device goes away.
             "intr",
         ] + (browse ? [] : ["nobrowse"])).joined(separator: ",")
-        let result = run("/sbin/mount_nfs", ["-o", options, "\(host):\(exportPath)", mountPoint])
+        let server = host.contains(":") ? "[\(host)]" : host // IPv6
+        let result = run("/sbin/mount_nfs", ["-o", options, "\(server):\(exportPath)", mountPoint])
         guard result.status == 0 else {
             throw Failure(description: "mount_nfs failed (\(result.status)): \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
         }

@@ -18,7 +18,8 @@ Usage:
       needed (--size: its maximum, such as 200g; default: the device's free space). Much faster
       for many small files, and it behaves exactly like a local disk.
 
-  Both mount over USB by default. For Wi-Fi add: --wifi --code <code> [--host <address>] [--port <port>]
+  Both mount over USB by default, through the USB network link when there is one (--usbmux to
+  go through usbmuxd instead). For Wi-Fi add: --wifi --code <code> [--host <address>] [--port <port>]
 
   mobiledisk browse
       Watch for devices sharing over Wi-Fi.
@@ -29,7 +30,7 @@ Usage:
   mobiledisk image create <name> [--size <size>] | compact <name> | delete <name>  [--wifi …]
       Manage disk images. Compact gives space freed on an image back to the device.
 
-  mobiledisk check [--mb <size>] [--via <local port> | --host <address> [--port <port>]] [--code <code>]
+  mobiledisk check [--mb <size>] [--usbmux | --via <local port> | --host <address> [--port <port>]] [--code <code>]
       Talk NFS straight to the app over USB (no mount): write and read back <size> MB (default
       256) with timings, and time small operations.
 
@@ -66,6 +67,7 @@ func log(_ message: String) {
 /// The device to talk to: USB by default, Wi-Fi with --wifi --code.
 func connectToDevice() -> DeviceConnection {
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
+    let usbmuxOnly = flag("--usbmux")
     let transport: DeviceConnection.Transport
     if flag("--wifi") {
         guard let code = option("--code") else { fail("--wifi needs --code (shown in the app)") }
@@ -91,7 +93,11 @@ func connectToDevice() -> DeviceConnection {
     }
     let connection = DeviceConnection(transport: transport, port: port)
     connection.log = log
+    connection.useUSBNetworkLink = !usbmuxOnly
     do { try connection.checkReachable() } catch { fail("\(error)") }
+    if transport.isUSB {
+        log(connection.snapshot.usbNetworkInterface.map { "Path: USB network link (\($0))" } ?? "Path: usbmuxd")
+    }
     if case .usb(let device) = transport, let speed = USBLink.speed(udid: device.udid) {
         log("USB link: \(MobileDiskControl.describe(linkSpeed: speed))")
         if let advice = USBLink.advice(for: speed) { log(advice) }
@@ -119,7 +125,8 @@ case "devices":
         }
         for device in devices {
             let speed = device.isUSB ? USBLink.speed(udid: device.udid).map { "  " + MobileDiskControl.describe(linkSpeed: $0) } ?? "" : ""
-            print("\(device.udid)  \(device.connectionType)\(speed)  (usbmux id \(device.id))")
+            let link = device.isUSB ? USBNetworkLink.interfaces(udid: device.udid).first.map { "  network link \($0)" } ?? "" : ""
+            print("\(device.udid)  \(device.connectionType)\(speed)\(link)  (usbmux id \(device.id))")
         }
     } catch {
         fail("\(error)")
@@ -244,7 +251,8 @@ case "check":
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
     let viaPort = option("--via").flatMap(UInt16.init)
     let host = option("--host")
-    let code = option("--code")
+    var code = option("--code")
+    let usbmuxOnly = flag("--usbmux")
     let wanted = option("--device")
     do {
         let socket: Int32
@@ -259,7 +267,14 @@ case "check":
             guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
                 fail("no device connected over USB")
             }
-            socket = try USBMux.connect(deviceID: device.id, port: port)
+            if !usbmuxOnly, let link = USBNetworkLink.find(device: device, port: port) {
+                log("Path: USB network link (\(link.host))")
+                code = link.accessCode
+                socket = try TCPConnection.open(host: link.host, port: port)
+            } else {
+                log("Path: usbmuxd")
+                socket = try USBMux.connect(deviceID: device.id, port: port)
+            }
         }
         let client = NFSClient(socket: socket)
         let root = try client.mount(code.map { "/" + $0 } ?? "/")
