@@ -24,24 +24,26 @@ extension DiskImage {
 }
 
 public enum TCPConnection {
-    /// A connected TCP socket to an IPv4 address.
+    /// A connected TCP socket to a numeric IPv4 or IPv6 address (scoped link-local addresses
+    /// such as `fe80::1%en9` work).
     public static func open(host: String, port: UInt16) throws -> Int32 {
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr(host)
-        address.sin_port = port.bigEndian
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_socktype = SOCK_STREAM
+        var info: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, String(port), &hints, &info) == 0, let address = info else {
+            throw Mounter.Failure(description: "bad address \(host)")
+        }
+        defer { freeaddrinfo(info) }
+        let fd = Darwin.socket(address.pointee.ai_family, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw Mounter.Failure(description: "can't create a socket") }
         // Don't wait long for a device that has gone away.
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        guard result == 0 else {
+        guard Darwin.connect(fd, address.pointee.ai_addr, address.pointee.ai_addrlen) == 0 else {
             close(fd)
-            throw Mounter.Failure(description: "can't connect to \(host):\(port)")
+            throw Mounter.Failure(description: "can't connect to \(host) port \(port)")
         }
         return fd
     }

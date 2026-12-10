@@ -145,6 +145,7 @@ mobiledisk image compact Projects
 mobiledisk image delete Projects
 mobiledisk check --mb 256                        # talk NFS straight to the app over USB: create,
                                                  # write, read back, verify and time, no mount
+                                                 # (--host <address> --code <code>: any link)
 mobiledisk serve ~/some/folder                   # run the server on the Mac, for testing
 ```
 
@@ -179,6 +180,34 @@ Smoke test over a 10 Gb/s USB link:
 The Documents-mount small-file numbers were measured before the FSSTAT fix below, which should
 improve them. Reads through Finder are slower than `check`'s direct reads, likely because of how
 the Mac's NFS client issues them. Wi-Fi is much slower than USB 3 and varies with the network.
+
+### Where the limit is
+
+Our server isn't it: `mobiledisk serve` on the Mac, tested with `check --via`, does about
+4,300 MB/s write and 4,150 MB/s read over loopback. Newer devices (iPhone 18 Pro, M5 iPad) give
+about the same `check` numbers as the iPhone 15 Pro, so the device isn't either. That points at
+usbmuxd, which carries every byte between the Mac and the device in user space.
+
+A plugged-in device also brings up a USB network link (an `AppleUSBNCM11Data` interface on the
+Mac, such as `en9`) that skips usbmuxd. At USB 2 it was faster than usbmuxd (iPhone 15 Pro, 128 MB):
+
+| USB 2 (480 Mb/s) | Write | Read | Round trip | Small file (create+write+commit+remove) |
+|---|---|---|---|---|
+| USB network link | 34–36 MB/s | 39 MB/s | 0.35–0.6 ms | ~1.6 ms |
+| usbmuxd | 22–25 MB/s | 29–32 MB/s | 1.7–2 ms | ~13 ms |
+
+The USB 3 comparison is still to do. To run it, turn on Over Wi-Fi in the app (for now the app
+only accepts other links with Wi-Fi sharing on), then find the device's address on the link and
+run `check` both ways:
+
+```sh
+# Find the NCM interface (en9 here), then the device's link-local address on it.
+for i in $(ifconfig -l); do ioreg -l -w0 | grep -B30 "\"BSD Name\" = \"$i\"" | grep -q AppleUSBNCM11Data && echo $i; done
+ping6 -c 2 -I en9 ff02::1 > /dev/null; ndp -an | grep en9 | grep -v permanent
+
+mobiledisk check --mb 1024 --host 'fe80::…%en9' --code ABCD2345   # USB network link
+mobiledisk check --mb 1024                                        # usbmuxd
+```
 
 If a USB 3 cable still gives 480 Mb/s (the Mac app shows it in orange), unlock the device,
 replug, and try the plug the other way up: in our tests the iPhone only brought up USB 3

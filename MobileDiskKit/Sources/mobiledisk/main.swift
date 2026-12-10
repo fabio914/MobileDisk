@@ -29,7 +29,7 @@ Usage:
   mobiledisk image create <name> [--size <size>] | compact <name> | delete <name>  [--wifi …]
       Manage disk images. Compact gives space freed on an image back to the device.
 
-  mobiledisk check [--mb <size>] [--via <local port>]
+  mobiledisk check [--mb <size>] [--via <local port> | --host <address> [--port <port>]] [--code <code>]
       Talk NFS straight to the app over USB (no mount): write and read back <size> MB (default
       256) with timings, and time small operations.
 
@@ -243,22 +243,26 @@ case "check":
     let megabytes = option("--mb").flatMap(Int.init) ?? 256
     let port = option("--port").flatMap(UInt16.init) ?? NFSServer.defaultPort
     let viaPort = option("--via").flatMap(UInt16.init)
+    let host = option("--host")
+    let code = option("--code")
     let wanted = option("--device")
-    let devices: [USBMux.Device]
-    do { devices = try USBMux.listDevices().filter(\.isUSB) } catch { fail("\(error)") }
-    guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
-        fail("no device connected over USB")
-    }
     do {
         let socket: Int32
-        if let tcpPort = viaPort {
-            // Through a local TCP port (such as a running mount's USB forwarder).
+        if let host {
+            // Straight to an address, such as the device's end of its USB network link.
+            socket = try TCPConnection.open(host: host, port: port)
+        } else if let tcpPort = viaPort {
+            // Through a local TCP port (a running mount's USB forwarder, or `serve` on this Mac).
             socket = try TCPConnection.open(host: "127.0.0.1", port: tcpPort)
         } else {
+            let devices = try USBMux.listDevices().filter(\.isUSB)
+            guard let device = devices.first(where: { wanted == nil || $0.udid == wanted }) else {
+                fail("no device connected over USB")
+            }
             socket = try USBMux.connect(deviceID: device.id, port: port)
         }
         let client = NFSClient(socket: socket)
-        let root = try client.mount("/")
+        let root = try client.mount(code.map { "/" + $0 } ?? "/")
         log("MOUNT / OK")
         let folderName = ".mobiledisk-check-\(getpid())"
         let folder = try client.makeDirectory(in: root, name: folderName)
