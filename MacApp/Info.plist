@@ -29,6 +29,6 @@
 		<string>_mobiledisk._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MobileDisk finds iPhones and iPads sharing their disk over Wi-Fi.</string>
+	<string>MobileDisk connects to iPhones and iPads over the USB cable's network link, and finds them over Wi-Fi.</string>
 </dict>
 </plist>

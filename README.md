@@ -16,11 +16,9 @@ Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
   mounts their Documents folder with the Mac's built-in NFS client, and creates, attaches,
   compacts and deletes disk images on them.
 - **Over USB**, the Mac uses the **USB network link**: a plugged-in iPhone or iPad brings up an
-  Ethernet-over-USB interface to the Mac (such as `en9`), and the Mac mounts the device's
-  link-local address on it, `[fe80::…%en9]`, directly. The Mac gets the access code and that
-  address once over `usbmuxd` (the channel Xcode uses, which the app trusts), and the app accepts
-  wired-link connections that bring the code, even with Wi-Fi sharing off. iOS doesn't let apps
-  act as a USB drive, so the disk is a network volume carried over the cable.
+  Ethernet-over-USB interface to the Mac, and the Mac mounts the device's address on it directly
+  (see [The USB network link](#the-usb-network-link)). iOS doesn't let apps act as a USB drive,
+  so the disk is a network volume carried over the cable.
 - **If there's no USB network link** (or it stops answering), the Mac falls back to `usbmuxd`
   itself: it opens a local port, forwards it to port 49049 on the device over the cable, and
   mounts `127.0.0.1`. That works too, but usbmuxd caps throughput (see Performance). The Mac
@@ -34,7 +32,38 @@ Status: **prototype**, tested with an iPhone 15 Pro on a MacBook Pro.
 - **A control channel** on the same port (RPC program `0x20004D44`, JSON both ways; see
   `MobileDiskControl`): every 2 seconds the Mac reports its connection, USB link speed and
   what's mounted, and the device answers with its name. The device app shows "Mac connected ·
-  USB 3 · 10 Gb/s". iOS gives apps no way to read the link speed themselves.
+  USB 3 · 10 Gb/s". iOS gives apps no way to read the link speed themselves. To trusted
+  (usbmuxd) connections only, the app also sends its access code and link-local addresses, for
+  the USB network link.
+
+### The USB network link
+
+Nothing looks for a fixed interface name: the name differs between Macs and devices, and with
+the order things were plugged in (`en9` on one Mac, `en12` on another). Each time the Mac
+connects to a device over USB:
+
+1. **Find the interface.** `USBNetworkLink.interfaces(udid:)` goes through the Mac's Ethernet
+   interfaces and walks up the IOKit registry from each to the USB device it belongs to. It
+   keeps those whose USB serial number is the device's UDID without the dash, which is the same
+   match used for the link speed. It skips `anri…`, the restricted interface Xcode's device
+   tunnel uses on the same cable. With two devices plugged in, each matches its own interface.
+2. **Ask the app.** Over `usbmuxd` (a trusted connection), the control channel returns the
+   app's access code and its IPv6 link-local addresses (`fe80::…`). Every interface gets one of
+   these on its own, with no network setup. The device's interface names don't matter.
+3. **Connect.** The Mac tries each address scoped to the interface, `fe80::…%en9`, for a
+   second each, and uses the first that answers. It mounts `[fe80::…%en9]:/<access code>` with
+   the Mac's NFS client, and sends its own NFS calls (disk images, status) the same way.
+
+The device's address can change when it's replugged. The Mac app treats a replugged device as a
+new connection and finds the address again. If the link stops answering, the Mac uses usbmuxd
+and looks for the link again at most every 15 seconds. If a mount over the link fails, it mounts
+through usbmuxd instead. An older device app doesn't send its addresses, so the Mac stays on
+usbmuxd. `mobiledisk devices` shows the interface each device has.
+
+On the device, the app listens on every interface and decides per connection: loopback
+(usbmuxd) is trusted, a wired interface (the USB link) is accepted with the access code even
+with Wi-Fi sharing off, and anything else needs Wi-Fi sharing on. Both iOS and macOS may ask
+for Local Network permission for this. If the Mac's is declined, the Mac app uses usbmuxd.
 
 ### Limits
 
@@ -161,8 +190,8 @@ mobiledisk serve ~/some/folder                   # run the server on the Mac, fo
 ```
 
 Over USB, commands use the USB network link when there is one; add `--usbmux` to go through
-usbmuxd instead. Add `--wifi --code ABCD2345` to `mount`, `images` and `image` to use Wi-Fi (with `--host` to skip
-Bonjour). Ctrl-C or ejecting in Finder ends a `mount`. Don't run the tool and the Mac app on the
+usbmuxd instead. Add `--wifi --code ABCD2345` to `mount`, `images` and `image` to use Wi-Fi
+(with `--host` to skip Bonjour). Ctrl-C or ejecting in Finder ends a `mount`. Don't run the tool and the Mac app on the
 same device at the same time.
 
 `images`, `image create`, `compact` and `delete`, and `check` talk NFS directly. They bypass the
@@ -200,8 +229,8 @@ Our server isn't it: `mobiledisk serve` on the Mac, tested with `check --via`, d
 about the same `check` numbers as the iPhone 15 Pro, so the device isn't either. That points at
 usbmuxd, which carries every byte between the Mac and the device in user space.
 
-So the Mac now uses the USB network link (an `AppleUSBNCM11Data` interface, such as `en9`),
-which skips usbmuxd. iPhone 15 Pro, `mobiledisk check` against `check --usbmux`:
+So the Mac now uses the USB network link (an `AppleUSBNCM11Data` interface), which skips
+usbmuxd. iPhone 15 Pro, `mobiledisk check` against `check --usbmux`:
 
 | USB 3 (10 Gb/s), 1 GB | Write | Read | Round trip | Small file (create+write+commit+remove) |
 |---|---|---|---|---|

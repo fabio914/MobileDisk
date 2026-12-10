@@ -43,8 +43,8 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations: {}
-        # Wi-Fi sharing: the Mac finds the app with Bonjour.
-        NSLocalNetworkUsageDescription: MobileDisk shares its disk with your Mac over Wi-Fi when you turn that on.
+        # The USB network link and Wi-Fi sharing (the Mac finds the app with Bonjour).
+        NSLocalNetworkUsageDescription: MobileDisk shares its disk with your Mac over the USB cable's network link, and over Wi-Fi when you turn that on.
         NSBonjourServices:
           - _mobiledisk._tcp
         # The shared disk is the Documents folder; show it in the Files app and in Finder's
@@ -81,7 +81,7 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         # A menu bar app: no Dock icon.
         LSUIElement: true
-        NSLocalNetworkUsageDescription: MobileDisk finds iPhones and iPads sharing their disk over Wi-Fi.
+        NSLocalNetworkUsageDescription: MobileDisk connects to iPhones and iPads over the USB cable's network link, and finds them over Wi-Fi.
         NSBonjourServices:
           - _mobiledisk._tcp
     settings:

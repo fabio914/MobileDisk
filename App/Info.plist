@@ -27,7 +27,7 @@
 		<string>_mobiledisk._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>MobileDisk shares its disk with your Mac over Wi-Fi when you turn that on.</string>
+	<string>MobileDisk shares its disk with your Mac over the USB cable's network link, and over Wi-Fi when you turn that on.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
